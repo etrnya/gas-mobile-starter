@@ -36,35 +36,30 @@ test('AuthService: self-registration assigns USER and blocks reactivating DISABL
   );
 });
 
-test('AuthService: @gmail.com ADMIN requires BOTH Users.Role=ADMIN and valid Settings.ADMIN_PIN', () => {
+test('AuthService: Workspace server session authenticates ADMIN and enforces ALLOWED_DOMAIN', () => {
   const store = new MockSheetStore();
-  store.setSetting('ADMIN_PIN', '8899');
+  store.setSetting('ALLOWED_DOMAIN', 'corp.example');
   store.appendRecord('Users', {
-    Email: 'lead@gmail.com',
+    Email: 'lead@corp.example',
     Name: '組長',
     Role: 'ADMIN',
     Status: 'ACTIVE',
+    Access_Code_Hash: '',
+    Token_Version: 1,
     Created_At: '',
     Updated_At: '',
   });
 
-  const auth = new AuthService(store, () => '');
+  const authAllowed = new AuthService(store, () => 'lead@corp.example');
+  const asAdmin = authAllowed.requireUser('ADMIN', {});
+  assert.equal(asAdmin.role, 'ADMIN');
+  assert.equal(asAdmin.authProvider, 'WORKSPACE');
 
-  // Without PIN -> USER role with canUnlockAdmin=true
-  const asUser = auth.requireUser('USER', 'lead@gmail.com', '');
-  assert.equal(asUser.role, 'USER');
-  assert.equal(asUser.canUnlockAdmin, true);
-
-  // Wrong PIN -> ACCESS_DENIED
+  const authWrongDomain = new AuthService(store, () => 'outsider@other.example');
   assert.throws(
-    () => auth.requireUser('ADMIN', 'lead@gmail.com', '0000'),
+    () => authWrongDomain.requireUser('USER', {}),
     (err) => err instanceof AppError && err.code === 'ACCESS_DENIED'
   );
-
-  // Correct PIN -> ADMIN unlocked
-  const asAdmin = auth.requireUser('ADMIN', 'lead@gmail.com', '8899');
-  assert.equal(asAdmin.role, 'ADMIN');
-  assert.equal(asAdmin.unlockedByPin, true);
 });
 
 test('RecordService: createRecord with Drive photo, idempotency guard & audit log', () => {

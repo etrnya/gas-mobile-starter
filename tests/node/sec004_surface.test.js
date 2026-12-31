@@ -8,6 +8,7 @@ const SRC_DIR = path.join(__dirname, '..', '..', 'src');
 const PUBLIC_UNAUTH_ALLOWLIST = new Set([
   'doGet',
   'getAppConfig',
+  'loginWithCredential',
   'registerSelfUser', // Will be restricted by default in Phase 1 Step 5 (SEC-005)
 ]);
 

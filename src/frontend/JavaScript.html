@@ -1,7 +1,7 @@
 <script>
 (function () {
-  var STORAGE_EMAIL_KEY = 'gas_starter_user_email';
-  var SESSION_ADMIN_PIN_KEY = 'gas_starter_admin_pin';
+  // SEC-001: Store bearer token ONLY in sessionStorage (reduces persistence risk; does not prevent XSS).
+  var SESSION_TOKEN_KEY = 'gas_starter_session_token';
   var MAX_PHOTO_EDGE = 1200;
   var JPEG_QUALITY = 0.78;
 
@@ -13,11 +13,9 @@
     createRequestId: null,
     pendingPhoto: null,
     photoCache: {},
-    clientEmail: '',
-    adminPin: ''
+    sessionToken: ''
   };
-  try { state.clientEmail = localStorage.getItem(STORAGE_EMAIL_KEY) || ''; } catch (e) {}
-  try { state.adminPin = sessionStorage.getItem(SESSION_ADMIN_PIN_KEY) || ''; } catch (e) {}
+  try { state.sessionToken = sessionStorage.getItem(SESSION_TOKEN_KEY) || ''; } catch (e) {}
 
   function genUuid() {
     if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
@@ -60,8 +58,7 @@
         });
 
       var authMeta = {};
-      if (state.clientEmail) authMeta._clientEmail = state.clientEmail;
-      if (state.adminPin) authMeta._adminPin = state.adminPin;
+      if (state.sessionToken) authMeta._sessionToken = state.sessionToken;
 
       if (payload === undefined) {
         if (fnName === 'getAppConfig') runner[fnName]();
@@ -347,32 +344,23 @@
     var u = state.user;
     var meta = document.getElementById('userMeta');
     var navAdmin = document.getElementById('navAdmin');
-    var btnUnlock = document.getElementById('btnAdminUnlock');
+    var btnLogout = document.getElementById('btnLogout');
     if (!u) {
-      meta.textContent = '尚未登記';
+      meta.textContent = '尚未登入';
       navAdmin.classList.add('hidden');
-      btnUnlock.classList.add('hidden');
+      btnLogout.classList.add('hidden');
       return;
     }
     meta.textContent = u.name + ' (' + u.role + ')';
     if (u.role === 'ADMIN') {
       navAdmin.classList.remove('hidden');
-      if (u.unlockedByPin) {
-        btnUnlock.textContent = '🔓 鎖定管理';
-        btnUnlock.classList.remove('hidden');
-        btnUnlock.classList.add('locked-mode');
-      } else {
-        btnUnlock.classList.add('hidden');
-      }
     } else {
       navAdmin.classList.add('hidden');
-      if (u.canUnlockAdmin) {
-        btnUnlock.textContent = '🔑 管理解鎖';
-        btnUnlock.classList.remove('hidden');
-        btnUnlock.classList.remove('locked-mode');
-      } else {
-        btnUnlock.classList.add('hidden');
-      }
+    }
+    if (u.authProvider === 'CREDENTIAL') {
+      btnLogout.classList.remove('hidden');
+    } else {
+      btnLogout.classList.add('hidden');
     }
   }
 
@@ -415,11 +403,12 @@
         return loadAllData();
       })
       .catch(function (err) {
-        if (err && err.details && err.details.registrationRequired) {
-          if (err.details.sessionEmail) {
-            document.getElementById('regEmail').value = err.details.sessionEmail;
-          }
-          document.getElementById('registerModal').classList.remove('hidden');
+        if (err && (err.code === 'AUTH_REQUIRED' || (err.details && err.details.loginRequired))) {
+          state.sessionToken = '';
+          state.user = null;
+          try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (ex) {}
+          updateUserHeader();
+          document.getElementById('loginModal').classList.remove('hidden');
         } else {
           showToast((err && err.message) || '初始化失敗', true);
         }
@@ -561,63 +550,40 @@
     document.getElementById('detailModal').classList.add('hidden');
   });
 
-  document.getElementById('registerForm').addEventListener('submit', function (e) {
+  document.getElementById('loginForm').addEventListener('submit', function (e) {
     e.preventDefault();
-    var email = document.getElementById('regEmail').value.trim();
-    var name = document.getElementById('regName').value.trim();
-    if (!email || !name) return showToast('請完整填寫 Email 與姓名', true);
-    var btn = document.getElementById('btnRegisterSubmit');
+    var email = document.getElementById('loginEmail').value.trim();
+    var accessCode = document.getElementById('loginAccessCode').value;
+    if (!email || !accessCode) return showToast('請完整填寫帳號與存取碼', true);
+    var btn = document.getElementById('btnLoginSubmit');
     btn.disabled = true;
-    btn.textContent = '登記中...';
-    callApi('registerSelfUser', { email: email, name: name })
-      .then(function (u) {
-        state.clientEmail = u.email;
-        try { localStorage.setItem(STORAGE_EMAIL_KEY, u.email); } catch (ex) {}
-        document.getElementById('registerModal').classList.add('hidden');
-        showToast('登記完成，歡迎 ' + u.name);
+    btn.textContent = '驗證中...';
+    callApi('loginWithCredential', { email: email, accessCode: accessCode })
+      .then(function (res) {
+        state.sessionToken = res.sessionToken;
+        try { sessionStorage.setItem(SESSION_TOKEN_KEY, res.sessionToken); } catch (ex) {}
+        document.getElementById('loginAccessCode').value = '';
+        document.getElementById('loginModal').classList.add('hidden');
+        showToast('登入成功，歡迎 ' + res.user.name);
         bootstrap();
       })
       .catch(function (err) {
-        showToast((err && err.message) || '登記失敗', true);
+        showToast((err && err.message) || '登入失敗', true);
       })
       .finally(function () {
         btn.disabled = false;
-        btn.textContent = '完成登記並開始使用';
+        btn.textContent = '驗證並登入';
       });
   });
 
-  document.getElementById('btnAdminUnlock').addEventListener('click', function () {
-    if (state.user && state.user.role === 'ADMIN' && state.user.unlockedByPin) {
-      state.adminPin = '';
-      try { sessionStorage.removeItem(SESSION_ADMIN_PIN_KEY); } catch (ex) {}
-      showToast('已鎖定管理後台');
-      switchPage('home');
-      bootstrap();
-      return;
-    }
-    document.getElementById('adminPinInput').value = '';
-    document.getElementById('adminUnlockModal').classList.remove('hidden');
-  });
-
-  document.getElementById('btnAdminUnlockCancel').addEventListener('click', function () {
-    document.getElementById('adminUnlockModal').classList.add('hidden');
-  });
-
-  document.getElementById('adminUnlockForm').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var pin = document.getElementById('adminPinInput').value.trim();
-    if (!pin) return showToast('請輸入管理驗證碼', true);
-    callApi('verifyAdminPin', { pin: pin })
-      .then(function () {
-        state.adminPin = pin;
-        try { sessionStorage.setItem(SESSION_ADMIN_PIN_KEY, pin); } catch (ex) {}
-        document.getElementById('adminUnlockModal').classList.add('hidden');
-        showToast('管理後台已解鎖');
-        bootstrap();
-      })
-      .catch(function (err) {
-        showToast((err && err.message) || '驗證碼錯誤', true);
-      });
+  document.getElementById('btnLogout').addEventListener('click', function () {
+    state.sessionToken = '';
+    state.user = null;
+    try { sessionStorage.removeItem(SESSION_TOKEN_KEY); } catch (ex) {}
+    updateUserHeader();
+    switchPage('home');
+    document.getElementById('loginModal').classList.remove('hidden');
+    showToast('已登出');
   });
 
   document.getElementById('adminStatusForm').addEventListener('submit', function (e) {

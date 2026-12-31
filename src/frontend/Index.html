@@ -16,7 +16,7 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <button id="btnAdminUnlock" class="btn-chip hidden" type="button">🔑 管理解鎖</button>
+      <button id="btnLogout" class="btn-chip locked-mode hidden" type="button">登出</button>
       <button id="btnGlobalRefresh" class="btn-icon" type="button" title="重新整理">↻</button>
     </div>
   </header>
@@ -39,43 +39,23 @@
     <button type="button" class="nav-item hidden" id="navAdmin" data-page="admin">管理</button>
   </nav>
 
-  <!-- First-Time Self-Registration Modal -->
-  <div id="registerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- Credential Login Modal (SEC-001) -->
+  <div id="loginModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
-      <h3>👋 首次使用：基本資料登記</h3>
+      <h3>🔐 身分驗證登入</h3>
       <p class="form-hint" style="margin-top:0;margin-bottom:12px">
-        請填寫您的 Email 與姓名（預設權限 USER），系統將自動記錄操作軌跡，只需填寫一次。
+        請輸入您的帳號 Email 與管理者核發之個人存取碼（登入憑證僅暫存於本次分頁 sessionStorage，8 小時後自動過期）。
       </p>
-      <form id="registerForm" novalidate>
+      <form id="loginForm" novalidate>
         <div class="form-group">
-          <label for="regEmail">Email 帳號 *</label>
-          <input id="regEmail" type="email" required placeholder="例如：name@gmail.com">
+          <label for="loginEmail">帳號 Email *</label>
+          <input id="loginEmail" type="email" autocomplete="username" required placeholder="例如：name@gmail.com">
         </div>
         <div class="form-group">
-          <label for="regName">您的姓名 *</label>
-          <input id="regName" type="text" maxlength="60" required placeholder="例如：王小明">
+          <label for="loginAccessCode">個人存取碼 *</label>
+          <input id="loginAccessCode" type="password" autocomplete="current-password" required placeholder="請輸入管理者核發之存取碼">
         </div>
-        <button id="btnRegisterSubmit" type="submit" class="btn btn-primary">完成登記並開始使用</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Admin PIN Unlock Modal -->
-  <div id="adminUnlockModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <h3>🔑 管理者後台解鎖</h3>
-      <p class="form-hint" style="margin-top:0;margin-bottom:12px">
-        請輸入系統設定的「管理者驗證碼 (ADMIN_PIN)」以解鎖管理分頁（關閉瀏覽器即自動上鎖）。
-      </p>
-      <form id="adminUnlockForm" novalidate>
-        <div class="form-group">
-          <label for="adminPinInput">管理者驗證碼 (PIN) *</label>
-          <input id="adminPinInput" type="password" autocomplete="off" required placeholder="請輸入 PIN">
-        </div>
-        <div class="modal-actions">
-          <button id="btnAdminUnlockCancel" type="button" class="btn btn-secondary">取消</button>
-          <button id="btnAdminUnlockSubmit" type="submit" class="btn btn-primary">驗證並解鎖</button>
-        </div>
+        <button id="btnLoginSubmit" type="submit" class="btn btn-primary">驗證並登入</button>
       </form>
     </div>
   </div>

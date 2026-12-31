@@ -1,20 +1,114 @@
 /**
- * Server-side Authentication, Self-Service USER Registration & Dual-Factor ADMIN Unlock.
+ * Server-side Authentication Providers (Workspace + Credential) & Shared Authorization Layer (SEC-001).
  *
- * Security Invariants:
- * - Self-registration always assigns Role='USER', Status='ACTIVE' and never reactivates DISABLED users.
- * - ADMIN actions require either trusted server Session email (Role=ADMIN)
- *   OR consumer @gmail.com fallback satisfying BOTH Users.Role=ADMIN (ACTIVE) AND Settings.ADMIN_PIN.
+ * Security Invariants (v1.3.5):
+ * - NEVER trust client-supplied _clientEmail for any protected API.
+ * - Both WorkspaceAuthProvider and CredentialAuthProvider feed into a single shared server-side
+ *   Authorization check that always reads live Users.Status, Users.Role, and Users.Token_Version.
+ * - Token role vs DB role mismatch (both USER->ADMIN and ADMIN->USER) ALWAYS rejects the old token
+ *   and requires re-authentication.
+ * - sid is for audit/correlation only and does not claim standalone replay protection.
+ * - sessionStorage reduces persistence risk only and does not prevent same-origin XSS.
  */
 
 var _resAuth = typeof require === 'function' ? require('../utils/Response.gs') : null;
 var _idAuth = typeof require === 'function' ? require('../utils/IDGenerator.gs') : null;
+var _nodeCryptoAuth = typeof require === 'function' ? require('node:crypto') : null;
 var _AppErrorAuth = _resAuth ? _resAuth.AppError : AppError;
 var _formatIsoAuth = _idAuth ? _idAuth.formatTaipeiIso : formatTaipeiIso;
 
 var EMAIL_REGEX_ = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+var DEFAULT_SESSION_TTL_MIN_ = 480; // 8 hours, no sliding renewal
 
-function AuthService(store, getActiveEmailFn) {
+function bytesToHex_(bytes) {
+  var out = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    out += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return out;
+}
+
+function sha256Hex_(inputStr) {
+  var s = String(inputStr || '');
+  if (_nodeCryptoAuth) {
+    return _nodeCryptoAuth.createHash('sha256').update(s, 'utf8').digest('hex');
+  }
+  var digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    s,
+    Utilities.Charset.UTF_8
+  );
+  return bytesToHex_(digest);
+}
+
+function base64UrlEncodeUtf8_(str) {
+  var s = String(str || '');
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(s, 'utf8').toString('base64url');
+  }
+  return Utilities.base64EncodeWebSafe(s, Utilities.Charset.UTF_8).replace(/=+$/, '');
+}
+
+function base64UrlDecodeUtf8_(b64url) {
+  var s = String(b64url || '');
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(s, 'base64url').toString('utf8');
+  }
+  var pad = s.length % 4;
+  var padded = pad === 0 ? s : s + '===='.slice(pad);
+  var bytes = Utilities.base64DecodeWebSafe(padded);
+  return Utilities.newBlob(bytes).getDataAsString('UTF-8');
+}
+
+function hmacSha256B64Url_(message, secret) {
+  var msg = String(message || '');
+  var key = String(secret || '');
+  if (_nodeCryptoAuth) {
+    return _nodeCryptoAuth.createHmac('sha256', key).update(msg, 'utf8').digest('base64url');
+  }
+  var sigBytes = Utilities.computeHmacSha256Signature(msg, key, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(sigBytes).replace(/=+$/, '');
+}
+
+function constantTimeEqual_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  var diff = 0;
+  for (var i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function createDefaultSecretStore_() {
+  var mem = {};
+  return {
+    get: function (key) {
+      if (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties) {
+        return PropertiesService.getScriptProperties().getProperty(key) || '';
+      }
+      return mem[key] || '';
+    },
+    set: function (key, val) {
+      if (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties) {
+        PropertiesService.getScriptProperties().setProperty(key, String(val));
+        return;
+      }
+      mem[key] = String(val);
+    },
+  };
+}
+
+function newSessionId_() {
+  if (_nodeCryptoAuth) {
+    return 'sid_' + _nodeCryptoAuth.randomBytes(12).toString('hex');
+  }
+  return 'sid_' + Utilities.getUuid().replace(/-/g, '').slice(0, 24);
+}
+
+function WorkspaceAuthProvider_(store, getActiveEmailFn) {
   this.store = store;
   this.getActiveEmailFn =
     getActiveEmailFn ||
@@ -26,28 +120,284 @@ function AuthService(store, getActiveEmailFn) {
     };
 }
 
-AuthService.prototype._findUserByEmail = function (email) {
-  var norm = String(email || '').trim().toLowerCase();
-  if (!norm) return null;
-  var users = this.store.getAllRecords('Users');
-  for (var i = 0; i < users.length; i++) {
-    if (String(users[i].Email || '').trim().toLowerCase() === norm) {
-      return users[i];
+WorkspaceAuthProvider_.prototype.authenticate = function () {
+  var sessionEmail = String(this.getActiveEmailFn() || '').trim().toLowerCase();
+  if (!sessionEmail) return null;
+  var allowedDomain = String(this.store.getSetting('ALLOWED_DOMAIN', '') || '')
+    .trim()
+    .toLowerCase();
+  if (allowedDomain) {
+    var parts = sessionEmail.split('@');
+    var domain = parts.length === 2 ? parts[1] : '';
+    if (domain !== allowedDomain) {
+      throw new _AppErrorAuth('ACCESS_DENIED', '您的網域不在系統允許清單內。');
     }
   }
-  return null;
+  return { provider: 'WORKSPACE', email: sessionEmail, tokenPayload: null };
 };
 
-AuthService.prototype._verifyAdminPin = function (adminPin) {
-  var configuredPin = String(this.store.getSetting('ADMIN_PIN', '') || '').trim();
-  var providedPin = String(adminPin || '').trim();
-  if (!configuredPin || !providedPin) return false;
-  return providedPin === configuredPin;
+function CredentialAuthProvider_(store, secretStore, clockFn) {
+  this.store = store;
+  this.secretStore = secretStore;
+  this.clockFn = clockFn || function () { return Date.now(); };
+}
+
+CredentialAuthProvider_.prototype._getSigningSecret = function () {
+  var secret = String(this.secretStore.get('SESSION_HMAC_SECRET') || '').trim();
+  if (!secret) {
+    throw new _AppErrorAuth(
+      'AUTH_REQUIRED',
+      '系統尚未設定 SESSION_HMAC_SECRET，無法簽發或驗證 Session Token。'
+    );
+  }
+  return secret;
+};
+
+CredentialAuthProvider_.prototype._getPepper = function () {
+  return String(this.secretStore.get('AUTH_PEPPER') || '');
+};
+
+CredentialAuthProvider_.prototype.hashAccessCode = function (salt, rawCode) {
+  var cleanSalt = String(salt || '').trim();
+  var code = String(rawCode || '');
+  if (!cleanSalt || !code) {
+    throw new _AppErrorAuth('INVALID_INPUT', '缺少憑證 Salt 或存取碼。');
+  }
+  var pepper = this._getPepper();
+  var digest = sha256Hex_(cleanSalt + ':' + pepper + ':' + code);
+  return 'v1$' + cleanSalt + '$' + digest;
+};
+
+CredentialAuthProvider_.prototype.verifyAccessCodeHash = function (storedHash, rawCode) {
+  var stored = String(storedHash || '').trim();
+  var parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2]) {
+    return false;
+  }
+  var expected = this.hashAccessCode(parts[1], rawCode);
+  return constantTimeEqual_(stored, expected);
+};
+
+CredentialAuthProvider_.prototype.issueSessionToken = function (userRow) {
+  var secret = this._getSigningSecret();
+  var ttlMin = parseInt(this.store.getSetting('SESSION_TTL_MINUTES', String(DEFAULT_SESSION_TTL_MIN_)), 10);
+  if (isNaN(ttlMin) || ttlMin <= 0) ttlMin = DEFAULT_SESSION_TTL_MIN_;
+
+  var nowMs = this.clockFn();
+  var payload = {
+    sid: newSessionId_(),
+    sub: String(userRow.Email || '').trim().toLowerCase(),
+    role: String(userRow.Role || 'USER').trim().toUpperCase(),
+    ver: Math.max(1, parseInt(userRow.Token_Version, 10) || 1),
+    iat: nowMs,
+    exp: nowMs + ttlMin * 60 * 1000,
+  };
+  var encodedPayload = base64UrlEncodeUtf8_(JSON.stringify(payload));
+  var sig = hmacSha256B64Url_(encodedPayload, secret);
+  return {
+    token: encodedPayload + '.' + sig,
+    payload: payload,
+  };
+};
+
+CredentialAuthProvider_.prototype.verifySessionToken = function (rawToken) {
+  var token = String(rawToken || '').trim();
+  if (!token) return null;
+  var dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx !== token.lastIndexOf('.')) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '無效的登入憑證，請重新登入。', { loginRequired: true });
+  }
+  var encodedPayload = token.slice(0, dotIdx);
+  var providedSig = token.slice(dotIdx + 1);
+  var secret = this._getSigningSecret();
+  var expectedSig = hmacSha256B64Url_(encodedPayload, secret);
+  if (!constantTimeEqual_(providedSig, expectedSig)) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '登入憑證簽章無效或已撤銷，請重新登入。', {
+      loginRequired: true,
+    });
+  }
+
+  var parsed;
+  try {
+    parsed = JSON.parse(base64UrlDecodeUtf8_(encodedPayload));
+  } catch (e) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '登入憑證格式損毀，請重新登入。', { loginRequired: true });
+  }
+
+  if (!parsed || !parsed.sub || !parsed.exp || !parsed.sid) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '登入憑證內容不完整，請重新登入。', {
+      loginRequired: true,
+    });
+  }
+  if (this.clockFn() >= Number(parsed.exp)) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '登入憑證已過期，請重新登入。', { loginRequired: true });
+  }
+
+  return {
+    provider: 'CREDENTIAL',
+    email: String(parsed.sub).trim().toLowerCase(),
+    tokenPayload: parsed,
+  };
+};
+
+function AuthService(store, optionsOrEmailFn) {
+  this.store = store;
+  var opts =
+    typeof optionsOrEmailFn === 'function'
+      ? { getActiveEmailFn: optionsOrEmailFn }
+      : optionsOrEmailFn || {};
+  this.secretStore = opts.secretStore || createDefaultSecretStore_();
+  this.clockFn = opts.clockFn || function () { return Date.now(); };
+  this.workspaceProvider = new WorkspaceAuthProvider_(store, opts.getActiveEmailFn);
+  this.credentialProvider = new CredentialAuthProvider_(store, this.secretStore, this.clockFn);
+}
+
+AuthService.prototype._findUsersByEmail = function (email) {
+  var norm = String(email || '').trim().toLowerCase();
+  if (!norm) return [];
+  var users = this.store.getAllRecords('Users');
+  var matches = [];
+  for (var i = 0; i < users.length; i++) {
+    if (String(users[i].Email || '').trim().toLowerCase() === norm) {
+      matches.push(users[i]);
+    }
+  }
+  return matches;
+};
+
+AuthService.prototype._findUniqueUserByEmail = function (email) {
+  var matches = this._findUsersByEmail(email);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new _AppErrorAuth('ACCESS_DENIED', '帳號資料異常（重複帳號），請聯絡系統管理者。');
+  }
+  return matches[0];
+};
+
+AuthService.prototype.setUserAccessCode = function (email, rawAccessCode, salt) {
+  var self = this;
+  var normEmail = String(email || '').trim().toLowerCase();
+  if (!normEmail || !EMAIL_REGEX_.test(normEmail)) {
+    throw new _AppErrorAuth('INVALID_INPUT', '無效的使用者 Email。');
+  }
+  var hash = this.credentialProvider.hashAccessCode(salt, rawAccessCode);
+  return this.store.withLock(function () {
+    var existing = self._findUniqueUserByEmail(normEmail);
+    if (!existing) {
+      throw new _AppErrorAuth('INVALID_INPUT', '找不到指定使用者：' + normEmail);
+    }
+    var nextVer = (parseInt(existing.Token_Version, 10) || 1) + 1;
+    var updated = {
+      Email: existing.Email,
+      Name: existing.Name,
+      Role: existing.Role,
+      Status: existing.Status,
+      Access_Code_Hash: hash,
+      Token_Version: nextVer,
+      Created_At: existing.Created_At || '',
+      Updated_At: _formatIsoAuth(),
+    };
+    self.store.upsertByKey('Users', 'Email', updated);
+    return { email: normEmail, tokenVersion: nextVer };
+  });
+};
+
+AuthService.prototype.updateUserRole = function (email, nextRole) {
+  var self = this;
+  var normEmail = String(email || '').trim().toLowerCase();
+  var role = String(nextRole || '').trim().toUpperCase();
+  if (role !== 'USER' && role !== 'ADMIN') {
+    throw new _AppErrorAuth('INVALID_INPUT', '無效的角色：' + role);
+  }
+  return this.store.withLock(function () {
+    var existing = self._findUniqueUserByEmail(normEmail);
+    if (!existing) {
+      throw new _AppErrorAuth('INVALID_INPUT', '找不到指定使用者：' + normEmail);
+    }
+    var nextVer = (parseInt(existing.Token_Version, 10) || 1) + 1;
+    var updated = {
+      Email: existing.Email,
+      Name: existing.Name,
+      Role: role,
+      Status: existing.Status,
+      Access_Code_Hash: existing.Access_Code_Hash || '',
+      Token_Version: nextVer,
+      Created_At: existing.Created_At || '',
+      Updated_At: _formatIsoAuth(),
+    };
+    self.store.upsertByKey('Users', 'Email', updated);
+    return { email: normEmail, role: role, tokenVersion: nextVer };
+  });
+};
+
+AuthService.prototype.bumpTokenVersion = function (email) {
+  var self = this;
+  var normEmail = String(email || '').trim().toLowerCase();
+  return this.store.withLock(function () {
+    var existing = self._findUniqueUserByEmail(normEmail);
+    if (!existing) {
+      throw new _AppErrorAuth('INVALID_INPUT', '找不到指定使用者：' + normEmail);
+    }
+    var nextVer = (parseInt(existing.Token_Version, 10) || 1) + 1;
+    var updated = {
+      Email: existing.Email,
+      Name: existing.Name,
+      Role: existing.Role,
+      Status: existing.Status,
+      Access_Code_Hash: existing.Access_Code_Hash || '',
+      Token_Version: nextVer,
+      Created_At: existing.Created_At || '',
+      Updated_At: _formatIsoAuth(),
+    };
+    self.store.upsertByKey('Users', 'Email', updated);
+    return { email: normEmail, tokenVersion: nextVer };
+  });
+};
+
+/**
+ * CredentialAuthProvider login entry: verifies email + accessCode and issues HMAC-SHA256 SessionToken.
+ * Always returns an identical external error message for non-existent email and wrong access code.
+ */
+AuthService.prototype.loginWithCredential = function (payload) {
+  var p = payload || {};
+  var email = String(p.email || '').trim().toLowerCase();
+  var accessCode = String(p.accessCode || '');
+  var GENERIC_CRED_ERR = '帳號或存取碼錯誤。';
+
+  if (!email || !EMAIL_REGEX_.test(email) || !accessCode) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
+  }
+
+  var found = this._findUniqueUserByEmail(email);
+  if (!found || !found.Access_Code_Hash) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
+  }
+  if (String(found.Status || '').toUpperCase() !== 'ACTIVE') {
+    throw new _AppErrorAuth('ACCESS_DENIED', '您的帳號已停用，請聯絡系統管理者。');
+  }
+  if (!this.credentialProvider.verifyAccessCodeHash(found.Access_Code_Hash, accessCode)) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
+  }
+
+  var issued = this.credentialProvider.issueSessionToken(found);
+  return {
+    sessionToken: issued.token,
+    sid: issued.payload.sid,
+    expiresAt: issued.payload.exp,
+    user: {
+      email: email,
+      name: String(found.Name || email),
+      role: String(found.Role || 'USER').toUpperCase(),
+      status: 'ACTIVE',
+      authProvider: 'CREDENTIAL',
+    },
+  };
 };
 
 AuthService.prototype.registerSelfUser = function (payload) {
   var self = this;
-  var sessionEmail = String(this.getActiveEmailFn() || '').trim().toLowerCase();
+  var wsIdentity = this.workspaceProvider.authenticate();
+  var sessionEmail = wsIdentity ? wsIdentity.email : '';
   var submittedEmail = String((payload && payload.email) || '').trim().toLowerCase();
   var email = sessionEmail || submittedEmail;
   var name = String((payload && payload.name) || '').trim();
@@ -60,7 +410,7 @@ AuthService.prototype.registerSelfUser = function (payload) {
   }
 
   return this.store.withLock(function () {
-    var existing = self._findUserByEmail(email);
+    var existing = self._findUniqueUserByEmail(email);
     if (existing) {
       if (String(existing.Status || '').toUpperCase() !== 'ACTIVE') {
         throw new _AppErrorAuth('ACCESS_DENIED', '此帳號已被管理者停用，無法重新啟用。');
@@ -82,6 +432,8 @@ AuthService.prototype.registerSelfUser = function (payload) {
       Name: name,
       Role: 'USER',
       Status: 'ACTIVE',
+      Access_Code_Hash: '',
+      Token_Version: 1,
       Created_At: now,
       Updated_At: now,
     });
@@ -95,101 +447,79 @@ AuthService.prototype.registerSelfUser = function (payload) {
   });
 };
 
-AuthService.prototype.verifyAdminPin = function (clientEmail, adminPin) {
-  return this.requireUser('ADMIN', clientEmail, adminPin);
-};
-
-AuthService.prototype.requireUser = function (requiredRole, clientEmail, adminPin) {
-  var sessionEmail = String(this.getActiveEmailFn() || '').trim().toLowerCase();
-  var fallbackEmail = String(clientEmail || '').trim().toLowerCase();
-
-  if (requiredRole === 'ADMIN') {
-    if (sessionEmail) {
-      var sessionAdmin = this._findUserByEmail(sessionEmail);
-      if (!sessionAdmin || String(sessionAdmin.Status || '').toUpperCase() !== 'ACTIVE') {
-        throw new _AppErrorAuth('ACCESS_DENIED', '您的帳號尚未開通或已停用。');
-      }
-      if (String(sessionAdmin.Role || '').toUpperCase() !== 'ADMIN') {
-        throw new _AppErrorAuth('ACCESS_DENIED', '此操作僅限管理者 (ADMIN) 執行。');
-      }
-      return {
-        email: sessionEmail,
-        name: String(sessionAdmin.Name || sessionEmail),
-        role: 'ADMIN',
-        status: 'ACTIVE',
-        unlockedByPin: false,
-      };
-    }
-
-    if (!fallbackEmail) {
-      throw new _AppErrorAuth('AUTH_REQUIRED', '管理者操作必須先完成基本資料登記。');
-    }
-    var fallbackAdmin = this._findUserByEmail(fallbackEmail);
-    if (!fallbackAdmin || String(fallbackAdmin.Status || '').toUpperCase() !== 'ACTIVE') {
-      throw new _AppErrorAuth('ACCESS_DENIED', '您的帳號尚未開通或已停用。');
-    }
-    if (String(fallbackAdmin.Role || '').toUpperCase() !== 'ADMIN') {
-      throw new _AppErrorAuth('ACCESS_DENIED', '此操作僅限管理者 (ADMIN) 執行。');
-    }
-    var configuredPin = String(this.store.getSetting('ADMIN_PIN', '') || '').trim();
-    if (!configuredPin) {
-      throw new _AppErrorAuth(
-        'ACCESS_DENIED',
-        '系統尚未在 Settings 設定 ADMIN_PIN，目前僅限部署者進入管理後台。'
-      );
-    }
-    if (!this._verifyAdminPin(adminPin)) {
-      throw new _AppErrorAuth('ACCESS_DENIED', '管理者驗證碼 (PIN) 錯誤或尚未解鎖。', {
-        adminPinRequired: true,
-      });
-    }
-    return {
-      email: fallbackEmail,
-      name: String(fallbackAdmin.Name || fallbackEmail),
-      role: 'ADMIN',
-      status: 'ACTIVE',
-      unlockedByPin: true,
-    };
+/**
+ * Shared server-side Authorization gate (SEC-001).
+ * NEVER trusts client-supplied _clientEmail.
+ */
+AuthService.prototype.requireUser = function (requiredRole, authContext) {
+  var ctx = authContext && typeof authContext === 'object' ? authContext : {};
+  var identity = this.workspaceProvider.authenticate();
+  if (!identity && ctx.sessionToken) {
+    identity = this.credentialProvider.verifySessionToken(ctx.sessionToken);
   }
-
-  var effectiveEmail = sessionEmail || fallbackEmail;
-  if (!effectiveEmail) {
-    throw new _AppErrorAuth('AUTH_REQUIRED', '首次使用請先完成基本資料登記。', {
-      registrationRequired: true,
-      sessionEmail: '',
+  if (!identity) {
+    throw new _AppErrorAuth('AUTH_REQUIRED', '請先登入驗證身分後再操作。', {
+      loginRequired: true,
     });
   }
 
-  var found = this._findUserByEmail(effectiveEmail);
+  var found = this._findUniqueUserByEmail(identity.email);
   if (!found) {
-    throw new _AppErrorAuth('AUTH_REQUIRED', '首次使用請先填寫您的 Email 與姓名完成登記。', {
-      registrationRequired: true,
-      sessionEmail: sessionEmail,
+    throw new _AppErrorAuth('AUTH_REQUIRED', '您的帳號尚未開通，請聯絡系統管理者。', {
+      loginRequired: true,
     });
   }
   if (String(found.Status || '').toUpperCase() !== 'ACTIVE') {
     throw new _AppErrorAuth('ACCESS_DENIED', '您的帳號已停用，請聯絡系統管理者。');
   }
 
-  var storedRole = String(found.Role || '').toUpperCase();
-  if (storedRole !== 'USER' && storedRole !== 'ADMIN') {
+  var dbRole = String(found.Role || '').toUpperCase();
+  if (dbRole !== 'USER' && dbRole !== 'ADMIN') {
     throw new _AppErrorAuth('ACCESS_DENIED', '無效的使用者角色設定。');
   }
 
-  var pinVerified = !sessionEmail && storedRole === 'ADMIN' && this._verifyAdminPin(adminPin);
-  var effectiveRole = (sessionEmail && storedRole === 'ADMIN') || pinVerified ? 'ADMIN' : 'USER';
-  var canUnlockAdmin = !sessionEmail && storedRole === 'ADMIN' && !pinVerified;
+  // Credential Token strict lifecycle & role consistency checks (v1.3.5)
+  if (identity.provider === 'CREDENTIAL' && identity.tokenPayload) {
+    var dbTokenVer = Math.max(1, parseInt(found.Token_Version, 10) || 1);
+    if (Number(identity.tokenPayload.ver) !== dbTokenVer) {
+      throw new _AppErrorAuth('AUTH_REQUIRED', '您的登入憑證已撤銷或失效，請重新登入。', {
+        loginRequired: true,
+      });
+    }
+    var tokenRole = String(identity.tokenPayload.role || '').toUpperCase();
+    // 2x2 Role Mismatch Matrix: both USER->ADMIN and ADMIN->USER MUST reject old token
+    if (tokenRole !== dbRole) {
+      var code = requiredRole === 'ADMIN' && dbRole !== 'ADMIN' ? 'ACCESS_DENIED' : 'AUTH_REQUIRED';
+      throw new _AppErrorAuth(code, '您的權限角色已變更，請重新登入以取得最新憑證。', {
+        loginRequired: true,
+        roleChanged: true,
+      });
+    }
+  }
+
+  if (requiredRole === 'ADMIN' && dbRole !== 'ADMIN') {
+    throw new _AppErrorAuth('ACCESS_DENIED', '此操作僅限管理者 (ADMIN) 執行。');
+  }
 
   return {
-    email: effectiveEmail,
-    name: String(found.Name || effectiveEmail),
-    role: effectiveRole,
+    email: identity.email,
+    name: String(found.Name || identity.email),
+    role: dbRole,
     status: 'ACTIVE',
-    canUnlockAdmin: canUnlockAdmin,
-    unlockedByPin: pinVerified,
+    authProvider: identity.provider,
+    sid: identity.tokenPayload ? identity.tokenPayload.sid : '',
   };
 };
 
+// Retained temporarily for compatibility until Phase 1 Step 4 (SEC-003) replaces shared PIN
+AuthService.prototype.verifyAdminPin = function (authContext) {
+  return this.requireUser('ADMIN', authContext);
+};
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { AuthService: AuthService };
+  module.exports = {
+    AuthService: AuthService,
+    WorkspaceAuthProvider_: WorkspaceAuthProvider_,
+    CredentialAuthProvider_: CredentialAuthProvider_,
+  };
 }

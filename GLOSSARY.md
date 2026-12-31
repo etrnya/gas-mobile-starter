@@ -42,10 +42,10 @@
 | 冪等識別碼 | `Request_ID` | `requestId` | UUID（選填） |
 
 ### 1.3 `Users`（使用者與權限）
-`Email` (`email`)、`Name` (`name`)、`Role` (`USER` \| `ADMIN`)、`Status` (`ACTIVE` \| `DISABLED`)、`Created_At` (`createdAt`)、`Updated_At` (`updatedAt`)。
+`Email` (`email`)、`Name` (`name`)、`Role` (`USER` \| `ADMIN`)、`Status` (`ACTIVE` \| `DISABLED`)、`Access_Code_Hash` (`accessCodeHash`，格式 `v1$<salt>$<sha256>`)、`Token_Version` (`tokenVersion`，正整數，角色變更／重設存取碼／強制登出時遞增)、`Created_At` (`createdAt`)、`Updated_At` (`updatedAt`)。
 
 ### 1.4 `Settings`（動態系統設定）
-`SYSTEM_NAME`、`ORG_NAME`、`SITE_TITLE`、`SYSTEM_VERSION`、`TIMEZONE`、`MAINTENANCE_MODE`、`ADMIN_PIN`、`MEDIA_FOLDER_ID`、`ALERT_RECIPIENTS`、`ALERT_DAYS_BEFORE`。
+`SYSTEM_NAME`、`ORG_NAME`、`SITE_TITLE`、`SYSTEM_VERSION`、`TIMEZONE`、`MAINTENANCE_MODE`、`SESSION_TTL_MINUTES`、`ALLOWED_DOMAIN`、`ADMIN_PIN`、`MEDIA_FOLDER_ID`、`ALERT_RECIPIENTS`、`ALERT_DAYS_BEFORE`。
 
 ---
 

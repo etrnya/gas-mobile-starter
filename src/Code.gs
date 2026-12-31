@@ -43,6 +43,15 @@ function getAppConfig() {
   }
 }
 
+function loginWithCredential(payload) {
+  try {
+    var c = _ctx_();
+    return okResponse(c.auth.loginWithCredential(payload || {}));
+  } catch (e) {
+    return handleApiError(e);
+  }
+}
+
 function registerSelfUser(payload) {
   try {
     var c = _ctx_();
@@ -56,7 +65,7 @@ function getCurrentUser(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    return okResponse(c.auth.requireUser('USER', p._clientEmail, p._adminPin));
+    return okResponse(c.auth.requireUser('USER', { sessionToken: p._sessionToken }));
   } catch (e) {
     return handleApiError(e);
   }
@@ -66,7 +75,7 @@ function verifyAdminPin(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    return okResponse(c.auth.verifyAdminPin(p._clientEmail, p._adminPin || p.pin));
+    return okResponse(c.auth.verifyAdminPin({ sessionToken: p._sessionToken }));
   } catch (e) {
     return handleApiError(e);
   }
@@ -76,7 +85,7 @@ function listRecords(query) {
   try {
     var c = _ctx_();
     var q = query || {};
-    c.auth.requireUser('USER', q._clientEmail);
+    c.auth.requireUser('USER', { sessionToken: q._sessionToken });
     return okResponse(c.records.listRecords(q));
   } catch (e) {
     return handleApiError(e);
@@ -87,7 +96,7 @@ function getRecordDetail(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    c.auth.requireUser('USER', p._clientEmail);
+    c.auth.requireUser('USER', { sessionToken: p._sessionToken });
     return okResponse(c.records.getRecordDetail(p.recordId));
   } catch (e) {
     return handleApiError(e);
@@ -98,7 +107,7 @@ function createRecord(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    var user = c.auth.requireUser('USER', p._clientEmail);
+    var user = c.auth.requireUser('USER', { sessionToken: p._sessionToken });
     return okResponse(c.records.createRecord(p, user));
   } catch (e) {
     return handleApiError(e);
@@ -109,7 +118,7 @@ function getMediaDataUrl(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    c.auth.requireUser('USER', p._clientEmail);
+    c.auth.requireUser('USER', { sessionToken: p._sessionToken });
     return okResponse(c.media.getImageDataUrl(p.fileId));
   } catch (e) {
     return handleApiError(e);
@@ -120,7 +129,7 @@ function listAuditLogs(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    c.auth.requireUser('USER', p._clientEmail);
+    c.auth.requireUser('USER', { sessionToken: p._sessionToken });
     return okResponse(c.records.listAuditLogs(p.limit));
   } catch (e) {
     return handleApiError(e);
@@ -133,7 +142,7 @@ function updateRecordStatus(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    var admin = c.auth.requireUser('ADMIN', p._clientEmail, p._adminPin);
+    var admin = c.auth.requireUser('ADMIN', { sessionToken: p._sessionToken });
     return okResponse(c.records.updateRecordStatus(p, admin));
   } catch (e) {
     return handleApiError(e);
@@ -144,7 +153,7 @@ function runAlertCheckNow(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    var admin = c.auth.requireUser('ADMIN', p._clientEmail, p._adminPin);
+    var admin = c.auth.requireUser('ADMIN', { sessionToken: p._sessionToken });
     return okResponse(c.alerts.runDailyAlertCheck({ dryRun: Boolean(p.dryRun) }, admin));
   } catch (e) {
     return handleApiError(e);
