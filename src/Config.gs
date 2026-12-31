@@ -64,7 +64,6 @@ var STARTER_CONFIG = {
     ['MAINTENANCE_MODE', 'FALSE', '維護模式 (TRUE/FALSE)'],
     ['SESSION_TTL_MINUTES', '480', 'Session Token 有效期限（分鐘，預設 8 小時，不自動無限續期）'],
     ['ALLOWED_DOMAIN', '', 'Google Workspace 模式允許之網域白名單（選填，例如 example.com）'],
-    ['ADMIN_PIN', '', '管理者解鎖驗證碼（個人 @gmail.com 管理者雙重驗證用，留空則僅限部署者）'],
     ['MEDIA_FOLDER_ID', '', 'Google Drive 照片資料夾 ID（留空將於首次上傳自動建立）'],
     ['ALERT_RECIPIENTS', '', '到期／異常告警收件人 Email（多筆請用半形逗號分隔）'],
     ['ALERT_DAYS_BEFORE', '30', '到期前幾天觸發告警通知（正整數）'],
@@ -191,7 +190,16 @@ function applySheetDropdowns_() {
     {
       sheet: STARTER_CONFIG.SHEETS.AUDIT_LOGS,
       header: 'Action',
-      values: ['CREATE_RECORD', 'UPDATE_STATUS', 'RUN_ALERT'],
+      values: [
+        'CREATE_RECORD',
+        'UPDATE_STATUS',
+        'RUN_ALERT',
+        'AUTH_SUCCESS',
+        'AUTH_FAILED',
+        'AUTH_LOCKOUT',
+        'AUTH_UNLOCK',
+        'CREDENTIAL_RESET',
+      ],
     },
   ];
 

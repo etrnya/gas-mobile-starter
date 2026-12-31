@@ -16,9 +16,208 @@ var _idAuth = typeof require === 'function' ? require('../utils/IDGenerator.gs')
 var _nodeCryptoAuth = typeof require === 'function' ? require('node:crypto') : null;
 var _AppErrorAuth = _resAuth ? _resAuth.AppError : AppError;
 var _formatIsoAuth = _idAuth ? _idAuth.formatTaipeiIso : formatTaipeiIso;
+var _genAudIdAuth = _idAuth ? _idAuth.generateAuditId : generateAuditId;
 
 var EMAIL_REGEX_ = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 var DEFAULT_SESSION_TTL_MIN_ = 480; // 8 hours, no sliding renewal
+var MIN_HIGH_ENTROPY_CHARS_ = 32; // >= 24 bytes in Base64URL (192 bits)
+var DEFAULT_MAX_FAILS_ = 5;
+var LOCKOUT_SCHEDULE_MS_ = [5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000];
+var DEFAULT_GLOBAL_MAX_PER_MIN_ = 60;
+
+/**
+ * Validates that a credential meets CSPRNG high-entropy format requirements (SEC-003).
+ * Production credentials MUST be generated on a trusted admin machine using a verified CSPRNG
+ * (e.g., `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`).
+ * Rejects short PINs, numeric-only strings, timestamps, sequential/repeated characters.
+ */
+function validateHighEntropyCredential_(rawCode) {
+  var code = String(rawCode || '');
+  if (code.length < MIN_HIGH_ENTROPY_CHARS_) {
+    throw new _AppErrorAuth(
+      'INVALID_INPUT',
+      '憑證長度不足（須由 CSPRNG 產生至少 24 bytes / 32 字元以上高熵隨機字串）。'
+    );
+  }
+  if (/^\d+$/.test(code)) {
+    throw new _AppErrorAuth('INVALID_INPUT', '禁止使用純數字或時間戳作為高熵憑證。');
+  }
+  if (/^(20\d{6}|1[678]\d{8})/.test(code)) {
+    throw new _AppErrorAuth('INVALID_INPUT', '禁止使用時間戳前綴作為高熵憑證。');
+  }
+  var uniqueChars = {};
+  for (var i = 0; i < code.length; i++) {
+    uniqueChars[code.charAt(i)] = true;
+  }
+  if (Object.keys(uniqueChars).length < 10) {
+    throw new _AppErrorAuth('INVALID_INPUT', '憑證字元熵值不足，請使用 CSPRNG 產生隨機密鑰。');
+  }
+}
+
+function CredentialGuard_(store, secretStore, clockFn, options) {
+  this.store = store;
+  this.secretStore = secretStore;
+  this.clockFn = clockFn || function () { return Date.now(); };
+  var opts = options || {};
+  this.maxFails = opts.maxFails || DEFAULT_MAX_FAILS_;
+  this.globalMaxPerMin = opts.globalMaxPerMin || DEFAULT_GLOBAL_MAX_PER_MIN_;
+}
+
+CredentialGuard_.prototype._lockKey = function (email) {
+  var norm = String(email || '').trim().toLowerCase();
+  return 'AUTH_LOCKOUT_' + sha256Hex_(norm).slice(0, 24);
+};
+
+CredentialGuard_.prototype._readAccountState = function (email) {
+  var raw = this.secretStore.get(this._lockKey(email));
+  if (!raw) {
+    return { failCount: 0, lockLevel: 0, lockedUntil: 0, manualUnlockRequired: false };
+  }
+  try {
+    var parsed = JSON.parse(raw);
+    return {
+      failCount: Number(parsed.failCount || 0),
+      lockLevel: Number(parsed.lockLevel || 0),
+      lockedUntil: Number(parsed.lockedUntil || 0),
+      manualUnlockRequired: Boolean(parsed.manualUnlockRequired),
+    };
+  } catch (e) {
+    return { failCount: 0, lockLevel: 0, lockedUntil: 0, manualUnlockRequired: false };
+  }
+};
+
+CredentialGuard_.prototype._writeAccountState = function (email, st) {
+  this.secretStore.set(this._lockKey(email), JSON.stringify(st));
+};
+
+CredentialGuard_.prototype._isLocked = function (st, nowMs) {
+  return Boolean(st.manualUnlockRequired) || (st.lockedUntil > 0 && nowMs < st.lockedUntil);
+};
+
+CredentialGuard_.prototype._appendAuthAudit = function (action, targetEmail, summary) {
+  this.store.appendRecord('AuditLogs', {
+    Audit_ID: _genAudIdAuth(),
+    Timestamp: _formatIsoAuth(new Date(this.clockFn())),
+    Action: action,
+    Target_ID: targetEmail || 'SYSTEM',
+    Operator_Email: targetEmail || 'anonymous',
+    Operator_Name: targetEmail || 'anonymous',
+    Summary: summary,
+    Request_ID: '',
+  });
+};
+
+/**
+ * Checks per-account lockout first (anti-DoS: locked accounts do NOT extend lockout
+ * and do NOT consume global normal-user rate quota), then checks global rate limit.
+ */
+CredentialGuard_.prototype.assertAllowedBeforeVerify = function (email) {
+  var self = this;
+  var nowMs = this.clockFn();
+  return this.store.withLock(function () {
+    var st = self._readAccountState(email);
+    if (self._isLocked(st, nowMs)) {
+      // Anti-DoS invariant: NEVER extend lockedUntil or increment lockLevel while locked
+      throw new _AppErrorAuth(
+        'ACCESS_DENIED',
+        st.manualUnlockRequired
+          ? '此帳號因多次驗證失敗已鎖定，請聯絡系統管理者進行人工解鎖。'
+          : '驗證失敗次數過多，帳號暫時鎖定中，請稍後再試。',
+        { locked: true, lockedUntil: st.lockedUntil, manualUnlockRequired: st.manualUnlockRequired }
+      );
+    }
+
+    // Separate global rate limit (protects GAS quota without letting one locked account DoS everyone)
+    var minuteBucket = Math.floor(nowMs / 60000);
+    var globalRaw = self.secretStore.get('AUTH_RATE_GLOBAL');
+    var gState = { bucket: minuteBucket, count: 0 };
+    if (globalRaw) {
+      try {
+        var gp = JSON.parse(globalRaw);
+        if (Number(gp.bucket) === minuteBucket) {
+          gState.count = Number(gp.count || 0);
+        }
+      } catch (e) {}
+    }
+    if (gState.count >= self.globalMaxPerMin) {
+      throw new _AppErrorAuth('LOCK_TIMEOUT', '系統驗證請求過於頻繁，請於 1 分鐘後重試。', {
+        globalRateLimited: true,
+      });
+    }
+    gState.count += 1;
+    self.secretStore.set('AUTH_RATE_GLOBAL', JSON.stringify(gState));
+  });
+};
+
+CredentialGuard_.prototype.recordFailure = function (email) {
+  var self = this;
+  var nowMs = this.clockFn();
+  return this.store.withLock(function () {
+    var st = self._readAccountState(email);
+    if (self._isLocked(st, nowMs)) {
+      return st;
+    }
+    st.failCount += 1;
+    if (st.failCount >= self.maxFails) {
+      st.failCount = 0;
+      st.lockLevel += 1;
+      if (st.lockLevel > LOCKOUT_SCHEDULE_MS_.length) {
+        st.manualUnlockRequired = true;
+        st.lockedUntil = 0;
+      } else {
+        st.lockedUntil = nowMs + LOCKOUT_SCHEDULE_MS_[st.lockLevel - 1];
+      }
+      self._writeAccountState(email, st);
+      self._appendAuthAudit(
+        'AUTH_LOCKOUT',
+        email,
+        '帳號連續驗證失敗達上限，觸發第 ' +
+          st.lockLevel +
+          ' 級鎖定' +
+          (st.manualUnlockRequired ? '（須人工解鎖）' : '')
+      );
+      return st;
+    }
+    self._writeAccountState(email, st);
+    self._appendAuthAudit('AUTH_FAILED', email, '憑證驗證失敗（累計 ' + st.failCount + ' 次）');
+    return st;
+  });
+};
+
+CredentialGuard_.prototype.recordSuccess = function (email, sid) {
+  var self = this;
+  return this.store.withLock(function () {
+    self._writeAccountState(email, {
+      failCount: 0,
+      lockLevel: 0,
+      lockedUntil: 0,
+      manualUnlockRequired: false,
+    });
+    self._appendAuthAudit('AUTH_SUCCESS', email, '憑證驗證成功（sid: ' + (sid || '-') + '）');
+  });
+};
+
+CredentialGuard_.prototype.unlockAccount = function (email, operatorEmail) {
+  var self = this;
+  var norm = String(email || '').trim().toLowerCase();
+  if (!norm) {
+    throw new _AppErrorAuth('INVALID_INPUT', '請提供欲解鎖之帳號 Email。');
+  }
+  return this.store.withLock(function () {
+    self._writeAccountState(norm, {
+      failCount: 0,
+      lockLevel: 0,
+      lockedUntil: 0,
+      manualUnlockRequired: false,
+    });
+    self._appendAuthAudit(
+      'AUTH_UNLOCK',
+      norm,
+      '管理者人工解除帳號鎖定（執行者：' + (operatorEmail || 'script-editor') + '）'
+    );
+    return { email: norm, unlocked: true };
+  });
+};
 
 function bytesToHex_(bytes) {
   var out = '';
@@ -250,6 +449,10 @@ function AuthService(store, optionsOrEmailFn) {
   this.clockFn = opts.clockFn || function () { return Date.now(); };
   this.workspaceProvider = new WorkspaceAuthProvider_(store, opts.getActiveEmailFn);
   this.credentialProvider = new CredentialAuthProvider_(store, this.secretStore, this.clockFn);
+  this.credentialGuard = new CredentialGuard_(store, this.secretStore, this.clockFn, {
+    maxFails: opts.maxFails,
+    globalMaxPerMin: opts.globalMaxPerMin,
+  });
 }
 
 AuthService.prototype._findUsersByEmail = function (email) {
@@ -280,6 +483,7 @@ AuthService.prototype.setUserAccessCode = function (email, rawAccessCode, salt) 
   if (!normEmail || !EMAIL_REGEX_.test(normEmail)) {
     throw new _AppErrorAuth('INVALID_INPUT', '無效的使用者 Email。');
   }
+  validateHighEntropyCredential_(rawAccessCode);
   var hash = this.credentialProvider.hashAccessCode(salt, rawAccessCode);
   return this.store.withLock(function () {
     var existing = self._findUniqueUserByEmail(normEmail);
@@ -295,11 +499,25 @@ AuthService.prototype.setUserAccessCode = function (email, rawAccessCode, salt) 
       Access_Code_Hash: hash,
       Token_Version: nextVer,
       Created_At: existing.Created_At || '',
-      Updated_At: _formatIsoAuth(),
+      Updated_At: _formatIsoAuth(new Date(self.clockFn())),
     };
     self.store.upsertByKey('Users', 'Email', updated);
+    self.store.appendRecord('AuditLogs', {
+      Audit_ID: _genAudIdAuth(),
+      Timestamp: _formatIsoAuth(new Date(self.clockFn())),
+      Action: 'CREDENTIAL_RESET',
+      Target_ID: normEmail,
+      Operator_Email: 'system-admin',
+      Operator_Name: 'system-admin',
+      Summary: '已重設高熵存取碼並遞增 Token_Version 至 ' + nextVer,
+      Request_ID: '',
+    });
     return { email: normEmail, tokenVersion: nextVer };
   });
+};
+
+AuthService.prototype.unlockAccount = function (email, operatorEmail) {
+  return this.credentialGuard.unlockAccount(email, operatorEmail);
 };
 
 AuthService.prototype.updateUserRole = function (email, nextRole) {
@@ -355,8 +573,9 @@ AuthService.prototype.bumpTokenVersion = function (email) {
 };
 
 /**
- * CredentialAuthProvider login entry: verifies email + accessCode and issues HMAC-SHA256 SessionToken.
- * Always returns an identical external error message for non-existent email and wrong access code.
+ * CredentialAuthProvider login entry (SEC-001 + SEC-003):
+ * Enforces per-account lockout (anti-DoS: no extension while locked), separate global rate limit,
+ * identical external error messages for non-existent email and wrong code, and audit logging.
  */
 AuthService.prototype.loginWithCredential = function (payload) {
   var p = payload || {};
@@ -368,18 +587,24 @@ AuthService.prototype.loginWithCredential = function (payload) {
     throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
   }
 
+  this.credentialGuard.assertAllowedBeforeVerify(email);
+
   var found = this._findUniqueUserByEmail(email);
   if (!found || !found.Access_Code_Hash) {
+    this.credentialGuard.recordFailure(email);
     throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
   }
   if (String(found.Status || '').toUpperCase() !== 'ACTIVE') {
+    this.credentialGuard.recordFailure(email);
     throw new _AppErrorAuth('ACCESS_DENIED', '您的帳號已停用，請聯絡系統管理者。');
   }
   if (!this.credentialProvider.verifyAccessCodeHash(found.Access_Code_Hash, accessCode)) {
+    this.credentialGuard.recordFailure(email);
     throw new _AppErrorAuth('AUTH_REQUIRED', GENERIC_CRED_ERR, { loginRequired: true });
   }
 
   var issued = this.credentialProvider.issueSessionToken(found);
+  this.credentialGuard.recordSuccess(email, issued.payload.sid);
   return {
     sessionToken: issued.token,
     sid: issued.payload.sid,

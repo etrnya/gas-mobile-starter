@@ -34,7 +34,7 @@
 | :--- | :--- | :--- | :--- |
 | 日誌編號 | `Audit_ID` | `auditId` | `AUD-YYYYMMDD-<8Hex>` |
 | 發生時間 | `Timestamp` | `timestamp` | ISO-8601 (`Asia/Taipei`) |
-| 動作類型 | `Action` | `action` | `CREATE_RECORD` \| `UPDATE_STATUS` \| `RUN_ALERT` |
+| 動作類型 | `Action` | `action` | `CREATE_RECORD` \| `UPDATE_STATUS` \| `RUN_ALERT` \| `AUTH_SUCCESS` \| `AUTH_FAILED` \| `AUTH_LOCKOUT` \| `AUTH_UNLOCK` \| `CREDENTIAL_RESET` |
 | 目標編號 | `Target_ID` | `targetId` | STRING（對應 `Record_ID` 或 `SYSTEM`） |
 | 操作人帳號 | `Operator_Email` | `operatorEmail` | 伺服器端驗證身分 |
 | 操作人姓名 | `Operator_Name` | `operatorName` | 對應 `Users.Name` |
@@ -45,7 +45,7 @@
 `Email` (`email`)、`Name` (`name`)、`Role` (`USER` \| `ADMIN`)、`Status` (`ACTIVE` \| `DISABLED`)、`Access_Code_Hash` (`accessCodeHash`，格式 `v1$<salt>$<sha256>`)、`Token_Version` (`tokenVersion`，正整數，角色變更／重設存取碼／強制登出時遞增)、`Created_At` (`createdAt`)、`Updated_At` (`updatedAt`)。
 
 ### 1.4 `Settings`（動態系統設定）
-`SYSTEM_NAME`、`ORG_NAME`、`SITE_TITLE`、`SYSTEM_VERSION`、`TIMEZONE`、`MAINTENANCE_MODE`、`SESSION_TTL_MINUTES`、`ALLOWED_DOMAIN`、`ADMIN_PIN`、`MEDIA_FOLDER_ID`、`ALERT_RECIPIENTS`、`ALERT_DAYS_BEFORE`。
+`SYSTEM_NAME`、`ORG_NAME`、`SITE_TITLE`、`SYSTEM_VERSION`、`TIMEZONE`、`MAINTENANCE_MODE`、`SESSION_TTL_MINUTES`、`ALLOWED_DOMAIN`、`MEDIA_FOLDER_ID`、`ALERT_RECIPIENTS`、`ALERT_DAYS_BEFORE`。（機敏密鑰與鎖定狀態一律存於 GAS `PropertiesService`，不存於試算表。）
 
 ---
 

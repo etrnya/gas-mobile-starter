@@ -190,3 +190,16 @@ function removeDailyAlertTrigger_() {
   }
   return { success: true, removed: removed };
 }
+
+// --- Private Trusted-Editor Credential Management Functions (SEC-003) ---
+
+function setUserAccessCode_(email, csprngAccessCode, csprngSalt) {
+  var c = _ctx_();
+  var salt = csprngSalt || Utilities.getUuid().replace(/-/g, '');
+  return c.auth.setUserAccessCode(email, csprngAccessCode, salt);
+}
+
+function unlockAccount_(email) {
+  var c = _ctx_();
+  return c.auth.unlockAccount(email, 'script-editor');
+}
