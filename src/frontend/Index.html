@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>gas-mobile-starter</title>
+  <?!= include('frontend/CSS'); ?>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <div>
+        <div id="sysName" class="brand-title">gas-mobile-starter</div>
+        <div id="userMeta" class="brand-sub">身分驗證中...</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btnAdminUnlock" class="btn-chip hidden" type="button">🔑 管理解鎖</button>
+      <button id="btnGlobalRefresh" class="btn-icon" type="button" title="重新整理">↻</button>
+    </div>
+  </header>
+
+  <div id="globalBanner" class="banner hidden" role="alert"></div>
+
+  <main class="container">
+    <?!= include('frontend/Components'); ?>
+    <footer class="app-footer">
+      <div>© 2026 etrnya · gas-mobile-starter · Apache-2.0 License</div>
+      <div>Google Apps Script + Google Sheets + Google Drive Mobile Starter</div>
+    </footer>
+  </main>
+
+  <nav class="bottom-nav" aria-label="主導覽列">
+    <button type="button" class="nav-item active" data-page="home">首頁</button>
+    <button type="button" class="nav-item" data-page="records">清單</button>
+    <button type="button" class="nav-item" data-page="create">新增</button>
+    <button type="button" class="nav-item" data-page="logs">軌跡</button>
+    <button type="button" class="nav-item hidden" id="navAdmin" data-page="admin">管理</button>
+  </nav>
+
+  <!-- First-Time Self-Registration Modal -->
+  <div id="registerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3>👋 首次使用：基本資料登記</h3>
+      <p class="form-hint" style="margin-top:0;margin-bottom:12px">
+        請填寫您的 Email 與姓名（預設權限 USER），系統將自動記錄操作軌跡，只需填寫一次。
+      </p>
+      <form id="registerForm" novalidate>
+        <div class="form-group">
+          <label for="regEmail">Email 帳號 *</label>
+          <input id="regEmail" type="email" required placeholder="例如：name@gmail.com">
+        </div>
+        <div class="form-group">
+          <label for="regName">您的姓名 *</label>
+          <input id="regName" type="text" maxlength="60" required placeholder="例如：王小明">
+        </div>
+        <button id="btnRegisterSubmit" type="submit" class="btn btn-primary">完成登記並開始使用</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Admin PIN Unlock Modal -->
+  <div id="adminUnlockModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3>🔑 管理者後台解鎖</h3>
+      <p class="form-hint" style="margin-top:0;margin-bottom:12px">
+        請輸入系統設定的「管理者驗證碼 (ADMIN_PIN)」以解鎖管理分頁（關閉瀏覽器即自動上鎖）。
+      </p>
+      <form id="adminUnlockForm" novalidate>
+        <div class="form-group">
+          <label for="adminPinInput">管理者驗證碼 (PIN) *</label>
+          <input id="adminPinInput" type="password" autocomplete="off" required placeholder="請輸入 PIN">
+        </div>
+        <div class="modal-actions">
+          <button id="btnAdminUnlockCancel" type="button" class="btn btn-secondary">取消</button>
+          <button id="btnAdminUnlockSubmit" type="submit" class="btn btn-primary">驗證並解鎖</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Confirm Summary Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="confirmTitle">確認送出內容</h3>
+      <div id="confirmSummary" class="summary-list"></div>
+      <div class="modal-actions">
+        <button id="btnConfirmCancel" type="button" class="btn btn-secondary">返回修改</button>
+        <button id="btnConfirmSubmit" type="button" class="btn btn-primary">確認送出</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Record Detail & Drive Photo Modal -->
+  <div id="detailModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3 id="detailTitle">紀錄明細</h3>
+      <div id="detailPhotoBox" class="photo-preview-box hidden"></div>
+      <div id="detailBody" class="summary-list"></div>
+      <div class="modal-actions">
+        <button id="btnDetailClose" type="button" class="btn btn-secondary" style="grid-column:span 2">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <?!= include('frontend/JavaScript'); ?>
+</body>
+</html>

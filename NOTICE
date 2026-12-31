@@ -1,0 +1,20 @@
+gas-mobile-starter
+Copyright 2026 etrnya
+
+This product includes software developed by etrnya (https://github.com/etrnya/gas-mobile-starter).
+
+Architecture & Provenance Notice:
+- Core DDD layered architecture, LockService/Request_ID idempotency engine,
+  consumer @gmail.com dual-factor ADMIN_PIN authentication, GAS Date sanitizer,
+  and offline Node.js testing framework were extracted and generalized from
+  LabStock-WMS (https://github.com/etrnya/LabStock-WMS), also licensed under
+  the Apache License, Version 2.0 by etrnya.
+- The Google Drive mobile photo upload workflow design draws conceptual
+  inspiration from open-source Google Apps Script community patterns such as
+  smileham/Google-Apps-Script-Expenses.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0

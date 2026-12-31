@@ -1,0 +1,17 @@
+# Local GAS / Clasp credentials & bound IDs (NEVER commit)
+.clasp.json
+.clasprc.json
+.local_links.md
+*.local.html
+*.local.json
+
+# Environment & secrets
+.env
+.env.*
+*key*.json
+credentials*.json
+
+# Node & OS
+node_modules/
+.DS_Store
+Thumbs.db

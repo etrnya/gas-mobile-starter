@@ -1,0 +1,675 @@
+<script>
+(function () {
+  var STORAGE_EMAIL_KEY = 'gas_starter_user_email';
+  var SESSION_ADMIN_PIN_KEY = 'gas_starter_admin_pin';
+  var MAX_PHOTO_EDGE = 1200;
+  var JPEG_QUALITY = 0.78;
+
+  var state = {
+    user: null,
+    config: null,
+    records: [],
+    pendingAction: null,
+    createRequestId: null,
+    pendingPhoto: null,
+    photoCache: {},
+    clientEmail: '',
+    adminPin: ''
+  };
+  try { state.clientEmail = localStorage.getItem(STORAGE_EMAIL_KEY) || ''; } catch (e) {}
+  try { state.adminPin = sessionStorage.getItem(SESSION_ADMIN_PIN_KEY) || ''; } catch (e) {}
+
+  function genUuid() {
+    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
+    return 'req-' + Date.now() + '-' + Math.random().toString(16).slice(2, 10);
+  }
+
+  function clearEl(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  var toastTimer = null;
+  function showToast(msg, isError) {
+    var t = document.getElementById('toast');
+    t.textContent = msg;
+    t.className = 'toast' + (isError ? ' error' : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.add('hidden'); }, 3600);
+  }
+
+  function callApi(fnName, payload) {
+    return new Promise(function (resolve, reject) {
+      if (!window.google || !google.script || !google.script.run) {
+        reject({ code: 'WRITE_FAILED', message: '非 Google Apps Script 執行環境。' });
+        return;
+      }
+      var runner = google.script.run
+        .withSuccessHandler(function (res) {
+          if (res && res.success) resolve(res.data);
+          else reject((res && res.error) || { code: 'WRITE_FAILED', message: '操作失敗' });
+        })
+        .withFailureHandler(function (err) {
+          reject({ code: 'WRITE_FAILED', message: (err && err.message) || '連線逾時，請稍後重試。' });
+        });
+
+      var authMeta = {};
+      if (state.clientEmail) authMeta._clientEmail = state.clientEmail;
+      if (state.adminPin) authMeta._adminPin = state.adminPin;
+
+      if (payload === undefined) {
+        if (fnName === 'getAppConfig') runner[fnName]();
+        else runner[fnName](authMeta);
+      } else {
+        runner[fnName](Object.assign({}, authMeta, payload));
+      }
+    });
+  }
+
+  /**
+   * Client-side Canvas image compression before uploading to Google Drive via GAS.
+   */
+  function compressImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('無法讀取圖片檔案')); };
+      reader.onload = function (ev) {
+        var img = new Image();
+        img.onerror = function () { reject(new Error('不支援的圖片格式')); };
+        img.onload = function () {
+          var w = img.width;
+          var h = img.height;
+          if (w > MAX_PHOTO_EDGE || h > MAX_PHOTO_EDGE) {
+            var scale = MAX_PHOTO_EDGE / Math.max(w, h);
+            w = Math.round(w * scale);
+            h = Math.round(h * scale);
+          }
+          var canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          var ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          var dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+          var approxKb = Math.round((dataUrl.length * 3) / 4 / 1024);
+          resolve({
+            fileName: file.name || 'photo.jpg',
+            mimeType: 'image/jpeg',
+            base64Data: dataUrl,
+            approxKb: approxKb,
+            width: w,
+            height: h
+          });
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function statusBadge(status) {
+    if (status === 'ALERT') return el('span', 'badge badge-alert', '⚠️ 異常');
+    if (status === 'ARCHIVED') return el('span', 'badge badge-archived', '封存');
+    return el('span', 'badge badge-active', '✓ 正常');
+  }
+
+  function switchPage(pageName) {
+    var pages = document.querySelectorAll('.page-section');
+    for (var i = 0; i < pages.length; i++) {
+      pages[i].classList.toggle('active', pages[i].id === 'page-' + pageName);
+    }
+    var navs = document.querySelectorAll('.nav-item');
+    for (var j = 0; j < navs.length; j++) {
+      navs[j].classList.toggle('active', navs[j].getAttribute('data-page') === pageName);
+    }
+    if (pageName === 'logs') loadAuditLogs();
+  }
+
+  function getUniqueCategories() {
+    var map = {};
+    for (var i = 0; i < state.records.length; i++) {
+      map[state.records[i].category || '未分類'] = true;
+    }
+    return Object.keys(map).sort();
+  }
+
+  function renderSelectOptions() {
+    var cats = getUniqueCategories();
+    var dl = document.getElementById('categorySuggestions');
+    clearEl(dl);
+    for (var i = 0; i < cats.length; i++) {
+      var o = document.createElement('option');
+      o.value = cats[i];
+      dl.appendChild(o);
+    }
+
+    var filterCat = document.getElementById('filterCategory');
+    var prevCat = filterCat.value || 'ALL';
+    clearEl(filterCat);
+    var allOpt = el('option', '', '全部分類');
+    allOpt.value = 'ALL';
+    filterCat.appendChild(allOpt);
+    for (var c = 0; c < cats.length; c++) {
+      var opt = el('option', '', cats[c]);
+      opt.value = cats[c];
+      filterCat.appendChild(opt);
+    }
+    filterCat.value = prevCat;
+
+    var adminSel = document.getElementById('adminRecordSelect');
+    clearEl(adminSel);
+    for (var r = 0; r < state.records.length; r++) {
+      var rec = state.records[r];
+      var ro = el('option', '', rec.recordId + ' | ' + rec.title + ' [' + rec.status + ']');
+      ro.value = rec.recordId;
+      adminSel.appendChild(ro);
+    }
+  }
+
+  function buildRecordCard(rec) {
+    var item = el('div', 'list-item');
+    var left = el('div');
+    var titleRow = el('div', 'list-item-title', rec.title);
+    if (rec.photoFileId) {
+      titleRow.appendChild(el('span', 'badge badge-photo', '📷 照片'));
+    }
+    var subText = rec.recordId + ' · ' + rec.category + (rec.dueDate ? ' · 到期 ' + rec.dueDate : '');
+    left.appendChild(titleRow);
+    left.appendChild(el('div', 'list-item-sub', subText));
+
+    item.appendChild(left);
+    item.appendChild(statusBadge(rec.status));
+    item.addEventListener('click', function () { openDetail(rec.recordId); });
+    return item;
+  }
+
+  function renderHome() {
+    var total = state.records.length;
+    var alerts = [];
+    var withPhoto = 0;
+    for (var i = 0; i < state.records.length; i++) {
+      var rec = state.records[i];
+      if (rec.photoFileId) withPhoto++;
+      if (rec.status === 'ALERT') alerts.push(rec);
+    }
+    document.getElementById('kpiTotal').textContent = String(total);
+    document.getElementById('kpiAlert').textContent = String(alerts.length);
+    document.getElementById('kpiWithPhoto').textContent = String(withPhoto);
+
+    var box = document.getElementById('homeAlertList');
+    clearEl(box);
+    if (alerts.length === 0) {
+      box.appendChild(el('div', 'form-hint', '目前沒有標記為異常 (ALERT) 的項目。'));
+      return;
+    }
+    for (var j = 0; j < Math.min(alerts.length, 10); j++) {
+      box.appendChild(buildRecordCard(alerts[j]));
+    }
+  }
+
+  function renderRecordsList() {
+    var kw = document.getElementById('searchKeyword').value.trim().toLowerCase();
+    var cat = document.getElementById('filterCategory').value;
+    var st = document.getElementById('filterStatus').value;
+    var box = document.getElementById('recordsList');
+    clearEl(box);
+
+    var filtered = state.records.filter(function (rec) {
+      if (cat !== 'ALL' && rec.category !== cat) return false;
+      if (st !== 'ALL' && rec.status !== st) return false;
+      if (kw) {
+        var hay = (rec.recordId + ' ' + rec.title + ' ' + rec.category + ' ' + rec.note).toLowerCase();
+        if (hay.indexOf(kw) === -1) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      box.appendChild(el('div', 'form-hint', '查無符合條件的紀錄。'));
+      return;
+    }
+    for (var i = 0; i < filtered.length; i++) {
+      box.appendChild(buildRecordCard(filtered[i]));
+    }
+  }
+
+  function openDetail(recordId) {
+    var modal = document.getElementById('detailModal');
+    var titleEl = document.getElementById('detailTitle');
+    var bodyEl = document.getElementById('detailBody');
+    var photoBox = document.getElementById('detailPhotoBox');
+
+    titleEl.textContent = '載入明細中...';
+    clearEl(bodyEl);
+    clearEl(photoBox);
+    photoBox.classList.add('hidden');
+    modal.classList.remove('hidden');
+
+    callApi('getRecordDetail', { recordId: recordId })
+      .then(function (data) {
+        var r = data.record;
+        titleEl.textContent = r.title;
+        var rows = [
+          ['紀錄編號', r.recordId],
+          ['分類組別', r.category],
+          ['狀態', r.status],
+          ['到期日', r.dueDate || '未設定'],
+          ['建立人', r.createdByName || r.createdBy],
+          ['建立時間', r.createdAt],
+          ['備註', r.note || '-']
+        ];
+        for (var i = 0; i < rows.length; i++) {
+          var row = el('div', 'summary-row');
+          row.appendChild(el('span', 'form-hint', rows[i][0]));
+          row.appendChild(el('strong', '', rows[i][1]));
+          bodyEl.appendChild(row);
+        }
+
+        if (r.photoFileId) {
+          photoBox.classList.remove('hidden');
+          if (state.photoCache[r.photoFileId]) {
+            var cachedImg = document.createElement('img');
+            cachedImg.alt = r.title;
+            cachedImg.src = state.photoCache[r.photoFileId];
+            photoBox.appendChild(cachedImg);
+          } else {
+            photoBox.appendChild(el('div', 'form-hint', '正在安全載入 Google Drive 照片...'));
+            callApi('getMediaDataUrl', { fileId: r.photoFileId })
+              .then(function (media) {
+                state.photoCache[r.photoFileId] = media.dataUrl;
+                clearEl(photoBox);
+                var img = document.createElement('img');
+                img.alt = r.title;
+                img.src = media.dataUrl;
+                photoBox.appendChild(img);
+              })
+              .catch(function (err) {
+                clearEl(photoBox);
+                photoBox.appendChild(el('div', 'form-hint', '照片載入失敗：' + (err.message || '')));
+              });
+          }
+        }
+      })
+      .catch(function (err) {
+        titleEl.textContent = '讀取失敗';
+        bodyEl.appendChild(el('div', 'form-hint', err.message || '無法取得明細'));
+      });
+  }
+
+  function loadAuditLogs() {
+    var box = document.getElementById('auditLogList');
+    clearEl(box);
+    box.appendChild(el('div', 'form-hint', '載入中...'));
+    callApi('listAuditLogs', { limit: 60 })
+      .then(function (logs) {
+        clearEl(box);
+        if (!logs || logs.length === 0) {
+          box.appendChild(el('div', 'form-hint', '尚無異動紀錄。'));
+          return;
+        }
+        for (var i = 0; i < logs.length; i++) {
+          var lg = logs[i];
+          var row = el('div', 'list-item');
+          var left = el('div');
+          left.appendChild(el('div', 'list-item-title', lg.summary));
+          left.appendChild(el('div', 'list-item-sub', lg.timestamp + ' · ' + lg.operatorName + ' · ' + lg.targetId));
+          row.appendChild(left);
+          row.appendChild(el('span', 'badge badge-photo', lg.action));
+          box.appendChild(row);
+        }
+      })
+      .catch(function (err) {
+        clearEl(box);
+        box.appendChild(el('div', 'form-hint', '載入失敗：' + (err.message || '')));
+      });
+  }
+
+  function showConfirm(title, summaryPairs, onConfirm) {
+    document.getElementById('confirmTitle').textContent = title;
+    var box = document.getElementById('confirmSummary');
+    clearEl(box);
+    for (var i = 0; i < summaryPairs.length; i++) {
+      var row = el('div', 'summary-row');
+      row.appendChild(el('span', 'form-hint', summaryPairs[i][0]));
+      row.appendChild(el('strong', '', summaryPairs[i][1]));
+      box.appendChild(row);
+    }
+    state.pendingAction = onConfirm;
+    document.getElementById('confirmModal').classList.remove('hidden');
+  }
+
+  function updateUserHeader() {
+    var u = state.user;
+    var meta = document.getElementById('userMeta');
+    var navAdmin = document.getElementById('navAdmin');
+    var btnUnlock = document.getElementById('btnAdminUnlock');
+    if (!u) {
+      meta.textContent = '尚未登記';
+      navAdmin.classList.add('hidden');
+      btnUnlock.classList.add('hidden');
+      return;
+    }
+    meta.textContent = u.name + ' (' + u.role + ')';
+    if (u.role === 'ADMIN') {
+      navAdmin.classList.remove('hidden');
+      if (u.unlockedByPin) {
+        btnUnlock.textContent = '🔓 鎖定管理';
+        btnUnlock.classList.remove('hidden');
+        btnUnlock.classList.add('locked-mode');
+      } else {
+        btnUnlock.classList.add('hidden');
+      }
+    } else {
+      navAdmin.classList.add('hidden');
+      if (u.canUnlockAdmin) {
+        btnUnlock.textContent = '🔑 管理解鎖';
+        btnUnlock.classList.remove('hidden');
+        btnUnlock.classList.remove('locked-mode');
+      } else {
+        btnUnlock.classList.add('hidden');
+      }
+    }
+  }
+
+  function loadAllData() {
+    return callApi('listRecords', { page: 1, pageSize: 200 }).then(function (res) {
+      state.records = (res && res.items) || [];
+      renderSelectOptions();
+      renderHome();
+      renderRecordsList();
+    });
+  }
+
+  function bootstrap() {
+    callApi('getAppConfig')
+      .then(function (cfg) {
+        state.config = cfg;
+        document.getElementById('sysName').textContent = cfg.systemName || 'gas-mobile-starter';
+        document.getElementById('heroSiteTitle').textContent = cfg.siteTitle || '行動輕量管理系統';
+        var orgEl = document.getElementById('heroOrgName');
+        if (cfg.orgName) {
+          orgEl.textContent = cfg.orgName;
+          orgEl.classList.remove('hidden');
+        } else {
+          orgEl.classList.add('hidden');
+        }
+        var banner = document.getElementById('globalBanner');
+        if (cfg.maintenanceMode) {
+          banner.textContent = '⚠️ 系統目前處於維護模式，暫停寫入操作。';
+          banner.classList.remove('hidden');
+        } else {
+          banner.classList.add('hidden');
+        }
+      })
+      .catch(function () {});
+
+    callApi('getCurrentUser')
+      .then(function (user) {
+        state.user = user;
+        updateUserHeader();
+        return loadAllData();
+      })
+      .catch(function (err) {
+        if (err && err.details && err.details.registrationRequired) {
+          if (err.details.sessionEmail) {
+            document.getElementById('regEmail').value = err.details.sessionEmail;
+          }
+          document.getElementById('registerModal').classList.remove('hidden');
+        } else {
+          showToast((err && err.message) || '初始化失敗', true);
+        }
+      });
+  }
+
+  // --- Event Bindings ---
+  var navBtns = document.querySelectorAll('.nav-item');
+  for (var i = 0; i < navBtns.length; i++) {
+    navBtns[i].addEventListener('click', function () {
+      switchPage(this.getAttribute('data-page'));
+    });
+  }
+
+  var jumpBtns = document.querySelectorAll('[data-jump]');
+  for (var j = 0; j < jumpBtns.length; j++) {
+    jumpBtns[j].addEventListener('click', function () {
+      switchPage(this.getAttribute('data-jump'));
+    });
+  }
+
+  document.getElementById('btnGlobalRefresh').addEventListener('click', function () {
+    loadAllData().then(function () { showToast('已重新整理最新資料'); });
+  });
+
+  document.getElementById('searchKeyword').addEventListener('input', renderRecordsList);
+  document.getElementById('filterCategory').addEventListener('change', renderRecordsList);
+  document.getElementById('filterStatus').addEventListener('change', renderRecordsList);
+
+  document.getElementById('recPhotoInput').addEventListener('change', function (e) {
+    var file = e.target.files && e.target.files[0];
+    var preview = document.getElementById('createPhotoPreview');
+    var hint = document.getElementById('photoStatusHint');
+    clearEl(preview);
+    state.pendingPhoto = null;
+    if (!file) {
+      preview.classList.add('hidden');
+      hint.textContent = '支援手機直接拍照或從相簿選取（自動等比縮放至 1200px）。';
+      return;
+    }
+    hint.textContent = '正在壓縮圖片...';
+    compressImageFile(file)
+      .then(function (compressed) {
+        state.pendingPhoto = compressed;
+        var img = document.createElement('img');
+        img.alt = '照片預覽';
+        img.src = compressed.base64Data;
+        preview.appendChild(img);
+        preview.classList.remove('hidden');
+        hint.textContent = '已壓縮就緒：' + compressed.width + '×' + compressed.height + '（約 ' + compressed.approxKb + ' KB）';
+      })
+      .catch(function (err) {
+        hint.textContent = '圖片處理失敗：' + err.message;
+        showToast('圖片處理失敗：' + err.message, true);
+      });
+  });
+
+  document.getElementById('createForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var title = document.getElementById('recTitle').value.trim();
+    var category = document.getElementById('recCategory').value.trim();
+    var status = document.getElementById('recStatus').value;
+    var dueDate = document.getElementById('recDueDate').value.trim();
+    var note = document.getElementById('recNote').value.trim();
+
+    if (!title) return showToast('請輸入標題名稱', true);
+    if (!category) return showToast('請輸入或選擇分類組別', true);
+
+    if (!state.createRequestId) state.createRequestId = genUuid();
+    var payload = {
+      title: title,
+      category: category,
+      status: status,
+      dueDate: dueDate,
+      note: note,
+      requestId: state.createRequestId,
+      photo: state.pendingPhoto
+        ? {
+            fileName: state.pendingPhoto.fileName,
+            mimeType: state.pendingPhoto.mimeType,
+            base64Data: state.pendingPhoto.base64Data
+          }
+        : null
+    };
+
+    showConfirm(
+      '確認新增紀錄',
+      [
+        ['標題', title],
+        ['分類', category],
+        ['狀態', status],
+        ['到期日', dueDate || '未設定'],
+        ['照片', state.pendingPhoto ? '已附圖（約 ' + state.pendingPhoto.approxKb + ' KB）' : '無']
+      ],
+      function () {
+        return callApi('createRecord', payload).then(function (res) {
+          state.createRequestId = null;
+          state.pendingPhoto = null;
+          document.getElementById('recTitle').value = '';
+          document.getElementById('recNote').value = '';
+          document.getElementById('recPhotoInput').value = '';
+          var pv = document.getElementById('createPhotoPreview');
+          clearEl(pv);
+          pv.classList.add('hidden');
+          document.getElementById('photoStatusHint').textContent = '支援手機直接拍照或從相簿選取（自動等比縮放至 1200px）。';
+          showToast('新增成功：' + res.record.recordId);
+          return loadAllData();
+        });
+      }
+    );
+  });
+
+  document.getElementById('btnConfirmCancel').addEventListener('click', function () {
+    document.getElementById('confirmModal').classList.add('hidden');
+    state.pendingAction = null;
+  });
+
+  document.getElementById('btnConfirmSubmit').addEventListener('click', function () {
+    if (!state.pendingAction) return;
+    var btn = this;
+    btn.disabled = true;
+    btn.textContent = '處理中...';
+    var fn = state.pendingAction;
+    fn()
+      .then(function () {
+        document.getElementById('confirmModal').classList.add('hidden');
+        state.pendingAction = null;
+      })
+      .catch(function (err) {
+        showToast((err && err.message) || '送出失敗', true);
+      })
+      .finally(function () {
+        btn.disabled = false;
+        btn.textContent = '確認送出';
+      });
+  });
+
+  document.getElementById('btnDetailClose').addEventListener('click', function () {
+    document.getElementById('detailModal').classList.add('hidden');
+  });
+
+  document.getElementById('registerForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var email = document.getElementById('regEmail').value.trim();
+    var name = document.getElementById('regName').value.trim();
+    if (!email || !name) return showToast('請完整填寫 Email 與姓名', true);
+    var btn = document.getElementById('btnRegisterSubmit');
+    btn.disabled = true;
+    btn.textContent = '登記中...';
+    callApi('registerSelfUser', { email: email, name: name })
+      .then(function (u) {
+        state.clientEmail = u.email;
+        try { localStorage.setItem(STORAGE_EMAIL_KEY, u.email); } catch (ex) {}
+        document.getElementById('registerModal').classList.add('hidden');
+        showToast('登記完成，歡迎 ' + u.name);
+        bootstrap();
+      })
+      .catch(function (err) {
+        showToast((err && err.message) || '登記失敗', true);
+      })
+      .finally(function () {
+        btn.disabled = false;
+        btn.textContent = '完成登記並開始使用';
+      });
+  });
+
+  document.getElementById('btnAdminUnlock').addEventListener('click', function () {
+    if (state.user && state.user.role === 'ADMIN' && state.user.unlockedByPin) {
+      state.adminPin = '';
+      try { sessionStorage.removeItem(SESSION_ADMIN_PIN_KEY); } catch (ex) {}
+      showToast('已鎖定管理後台');
+      switchPage('home');
+      bootstrap();
+      return;
+    }
+    document.getElementById('adminPinInput').value = '';
+    document.getElementById('adminUnlockModal').classList.remove('hidden');
+  });
+
+  document.getElementById('btnAdminUnlockCancel').addEventListener('click', function () {
+    document.getElementById('adminUnlockModal').classList.add('hidden');
+  });
+
+  document.getElementById('adminUnlockForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var pin = document.getElementById('adminPinInput').value.trim();
+    if (!pin) return showToast('請輸入管理驗證碼', true);
+    callApi('verifyAdminPin', { pin: pin })
+      .then(function () {
+        state.adminPin = pin;
+        try { sessionStorage.setItem(SESSION_ADMIN_PIN_KEY, pin); } catch (ex) {}
+        document.getElementById('adminUnlockModal').classList.add('hidden');
+        showToast('管理後台已解鎖');
+        bootstrap();
+      })
+      .catch(function (err) {
+        showToast((err && err.message) || '驗證碼錯誤', true);
+      });
+  });
+
+  document.getElementById('adminStatusForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var recordId = document.getElementById('adminRecordSelect').value;
+    var status = document.getElementById('adminNextStatus').value;
+    var note = document.getElementById('adminStatusNote').value.trim();
+    if (!recordId) return showToast('請選擇一筆紀錄', true);
+    callApi('updateRecordStatus', { recordId: recordId, status: status, note: note })
+      .then(function () {
+        document.getElementById('adminStatusNote').value = '';
+        showToast('狀態已更新為 ' + status);
+        return loadAllData();
+      })
+      .catch(function (err) {
+        showToast((err && err.message) || '更新失敗', true);
+      });
+  });
+
+  function triggerAlertCheck(dryRun) {
+    var box = document.getElementById('alertPreviewBox');
+    clearEl(box);
+    box.classList.remove('hidden');
+    box.appendChild(el('div', 'form-hint', dryRun ? '正在掃描並產生預覽...' : '正在執行告警寄信...'));
+    callApi('runAlertCheckNow', { dryRun: dryRun })
+      .then(function (res) {
+        clearEl(box);
+        if (res.reason === 'NO_ALERTS') {
+          box.appendChild(el('div', 'form-hint', '✓ 目前無逾期、即將到期或異常項目，無須寄信。'));
+          return;
+        }
+        box.appendChild(el('div', 'list-item-title', res.subject));
+        box.appendChild(el('div', 'form-hint', '收件人：' + (res.recipients || '(未設定 ALERT_RECIPIENTS)')));
+        if (res.previewBody) {
+          box.appendChild(el('pre', 'alert-preview-pre', res.previewBody));
+        }
+        showToast(dryRun ? '預覽產生完成' : '告警信已寄出！');
+      })
+      .catch(function (err) {
+        clearEl(box);
+        box.appendChild(el('div', 'form-hint', '執行失敗：' + (err.message || '')));
+        showToast((err && err.message) || '執行失敗', true);
+      });
+  }
+
+  document.getElementById('btnAlertDryRun').addEventListener('click', function () {
+    triggerAlertCheck(true);
+  });
+  document.getElementById('btnAlertSendNow').addEventListener('click', function () {
+    triggerAlertCheck(false);
+  });
+
+  bootstrap();
+})();
+</script>

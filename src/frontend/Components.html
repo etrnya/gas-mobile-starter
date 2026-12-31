@@ -1,0 +1,140 @@
+<!-- Page 1: Home -->
+<section id="page-home" class="page-section active">
+  <div class="home-hero">
+    <div id="heroOrgName" class="home-hero-org hidden"></div>
+    <div id="heroSiteTitle" class="home-hero-title">行動輕量管理系統</div>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-box">
+      <div id="kpiTotal" class="kpi-val">-</div>
+      <div class="kpi-label">總紀錄數</div>
+    </div>
+    <div class="kpi-box">
+      <div id="kpiAlert" class="kpi-val danger">-</div>
+      <div class="kpi-label">異常告警</div>
+    </div>
+    <div class="kpi-box">
+      <div id="kpiWithPhoto" class="kpi-val warn">-</div>
+      <div class="kpi-label">附照片數</div>
+    </div>
+  </div>
+
+  <div class="quick-actions">
+    <button type="button" class="btn btn-primary" data-jump="create">＋ 新增紀錄／拍照</button>
+    <button type="button" class="btn btn-accent" data-jump="records">📋 查詢清單</button>
+  </div>
+
+  <div class="card">
+    <h2>⚠️ 異常或近期到期項目</h2>
+    <div id="homeAlertList" class="form-hint">載入中...</div>
+  </div>
+</section>
+
+<!-- Page 2: Records List -->
+<section id="page-records" class="page-section">
+  <div class="card">
+    <h2>📋 紀錄清單</h2>
+    <div class="filter-row">
+      <input id="searchKeyword" type="search" placeholder="搜尋編號、標題、備註...">
+      <select id="filterCategory">
+        <option value="ALL">全部分類</option>
+      </select>
+    </div>
+    <div class="filter-row">
+      <select id="filterStatus">
+        <option value="ALL">全部狀態</option>
+        <option value="ACTIVE">正常 (ACTIVE)</option>
+        <option value="ALERT">異常 (ALERT)</option>
+        <option value="ARCHIVED">已封存 (ARCHIVED)</option>
+      </select>
+    </div>
+    <div id="recordsList"></div>
+  </div>
+</section>
+
+<!-- Page 3: Create Record with Mobile Camera / Drive Photo -->
+<section id="page-create" class="page-section">
+  <div class="card">
+    <h2>📸 新增紀錄（支援手機拍照存 Drive）</h2>
+    <form id="createForm" novalidate>
+      <div class="form-group">
+        <label for="recTitle">標題名稱 *</label>
+        <input id="recTitle" type="text" maxlength="120" required placeholder="例如：標準品 A01 / 冷氣機 3F-02">
+      </div>
+      <div class="form-group">
+        <label for="recCategory">分類組別 *</label>
+        <input id="recCategory" type="text" list="categorySuggestions" maxlength="60" required placeholder="可選擇或輸入新分類">
+        <datalist id="categorySuggestions"></datalist>
+      </div>
+      <div class="form-group">
+        <label for="recStatus">狀態</label>
+        <select id="recStatus">
+          <option value="ACTIVE">正常 (ACTIVE)</option>
+          <option value="ALERT">異常告警 (ALERT)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="recDueDate">到期／提醒日期（選填）</label>
+        <input id="recDueDate" type="date">
+      </div>
+      <div class="form-group">
+        <label for="recNote">備註說明（選填）</label>
+        <textarea id="recNote" rows="2" placeholder="輸入批號、位置或現場狀況..."></textarea>
+      </div>
+      <div class="form-group">
+        <label for="recPhotoInput">現場照片（選填，自動壓縮後存入 Google Drive）</label>
+        <input id="recPhotoInput" type="file" accept="image/*" capture="environment">
+        <div id="photoStatusHint" class="form-hint">支援手機直接拍照或從相簿選取（自動等比縮放至 1200px）。</div>
+        <div id="createPhotoPreview" class="photo-preview-box hidden"></div>
+      </div>
+      <button id="btnCreateSubmit" type="submit" class="btn btn-primary">送出紀錄</button>
+    </form>
+  </div>
+</section>
+
+<!-- Page 4: Audit Logs -->
+<section id="page-logs" class="page-section">
+  <div class="card">
+    <h2>🧾 異動稽核軌跡 (Append-Only)</h2>
+    <div id="auditLogList" class="form-hint">載入中...</div>
+  </div>
+</section>
+
+<!-- Page 5: Admin Panel -->
+<section id="page-admin" class="page-section">
+  <div class="card">
+    <h2>🔄 管理者：更新紀錄狀態</h2>
+    <form id="adminStatusForm" novalidate>
+      <div class="form-group">
+        <label for="adminRecordSelect">選擇紀錄 *</label>
+        <select id="adminRecordSelect"></select>
+      </div>
+      <div class="form-group">
+        <label for="adminNextStatus">目標狀態 *</label>
+        <select id="adminNextStatus">
+          <option value="ACTIVE">正常 (ACTIVE)</option>
+          <option value="ALERT">異常 (ALERT)</option>
+          <option value="ARCHIVED">已封存 (ARCHIVED)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="adminStatusNote">變更原因／備註</label>
+        <input id="adminStatusNote" type="text" placeholder="例如：已完成複核或歸檔">
+      </div>
+      <button id="btnAdminStatusSubmit" type="submit" class="btn btn-primary">更新狀態</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>📧 排程告警檢查（Trigger + MailApp）</h2>
+    <p class="form-hint" style="margin-top:0">
+      可先以「試跑預覽」查看會觸發哪些逾期／即將到期／異常項目，確認無誤後再實際寄信給 <code>Settings.ALERT_RECIPIENTS</code>。
+    </p>
+    <div class="quick-actions">
+      <button id="btnAlertDryRun" type="button" class="btn btn-secondary">👀 試跑預覽</button>
+      <button id="btnAlertSendNow" type="button" class="btn btn-danger">📨 立即寄送告警信</button>
+    </div>
+    <div id="alertPreviewBox" class="hidden"></div>
+  </div>
+</section>
