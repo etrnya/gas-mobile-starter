@@ -62,6 +62,7 @@ var STARTER_CONFIG = {
     ['SYSTEM_VERSION', '1.0.0', '版本號'],
     ['TIMEZONE', 'Asia/Taipei', '系統時區'],
     ['MAINTENANCE_MODE', 'FALSE', '維護模式 (TRUE/FALSE)'],
+    ['ALLOW_SELF_REGISTRATION', 'FALSE', '是否開放自助註冊 (TRUE/FALSE，預設 FALSE 關閉)'],
     ['SESSION_TTL_MINUTES', '480', 'Session Token 有效期限（分鐘，預設 8 小時，不自動無限續期）'],
     ['ALLOWED_DOMAIN', '', 'Google Workspace 模式允許之網域白名單（選填，例如 example.com）'],
     ['MEDIA_FOLDER_ID', '', 'Google Drive 照片資料夾 ID（留空將於首次上傳自動建立）'],
@@ -199,6 +200,8 @@ function applySheetDropdowns_() {
         'AUTH_LOCKOUT',
         'AUTH_UNLOCK',
         'CREDENTIAL_RESET',
+        'REGISTER_SUCCESS',
+        'REGISTER_REJECTED',
       ],
     },
   ];
@@ -228,13 +231,14 @@ function applySheetDropdowns_() {
   if (settingsSheet && settingsSheet.getLastRow() >= 2) {
     var sKeys = settingsSheet.getRange(2, 1, settingsSheet.getLastRow() - 1, 1).getValues();
     for (var s = 0; s < sKeys.length; s++) {
-      if (String(sKeys[s][0] || '').trim() === 'MAINTENANCE_MODE') {
+      var keyName = String(sKeys[s][0] || '').trim();
+      if (keyName === 'MAINTENANCE_MODE' || keyName === 'ALLOW_SELF_REGISTRATION') {
         var boolRule = SpreadsheetApp.newDataValidation()
           .requireValueInList(['TRUE', 'FALSE'], true)
           .setAllowInvalid(false)
           .build();
         settingsSheet.getRange(s + 2, 2).setDataValidation(boolRule);
-        applied.push('Settings.MAINTENANCE_MODE');
+        applied.push('Settings.' + keyName);
       }
     }
   }

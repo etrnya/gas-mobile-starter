@@ -13,6 +13,7 @@ const SAMPLE_TINY_JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).t
 
 test('AuthService: self-registration assigns USER and blocks reactivating DISABLED user', () => {
   const store = new MockSheetStore();
+  store.setSetting('ALLOW_SELF_REGISTRATION', 'TRUE');
   const auth = new AuthService(store, () => '');
 
   const reg = auth.registerSelfUser({ email: 'Alice@Example.com', name: 'Alice' });

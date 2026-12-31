@@ -24,6 +24,7 @@ var MIN_HIGH_ENTROPY_CHARS_ = 32; // >= 24 bytes in Base64URL (192 bits)
 var DEFAULT_MAX_FAILS_ = 5;
 var LOCKOUT_SCHEDULE_MS_ = [5 * 60 * 1000, 15 * 60 * 1000, 60 * 60 * 1000];
 var DEFAULT_GLOBAL_MAX_PER_MIN_ = 60;
+var DEFAULT_REG_MAX_PER_MIN_ = 10;
 
 /**
  * Validates that a credential meets CSPRNG high-entropy format requirements (SEC-003).
@@ -453,6 +454,7 @@ function AuthService(store, optionsOrEmailFn) {
     maxFails: opts.maxFails,
     globalMaxPerMin: opts.globalMaxPerMin,
   });
+  this.regMaxPerMin = opts.regMaxPerMin || DEFAULT_REG_MAX_PER_MIN_;
 }
 
 AuthService.prototype._findUsersByEmail = function (email) {
@@ -619,13 +621,55 @@ AuthService.prototype.loginWithCredential = function (payload) {
   };
 };
 
+AuthService.prototype._checkSelfRegRateLimit = function () {
+  var nowMs = this.clockFn();
+  var minuteBucket = Math.floor(nowMs / 60000);
+  var raw = this.secretStore.get('AUTH_REG_RATE');
+  var st = { bucket: minuteBucket, count: 0 };
+  if (raw) {
+    try {
+      var parsed = JSON.parse(raw);
+      if (Number(parsed.bucket) === minuteBucket) {
+        st.count = Number(parsed.count || 0);
+      }
+    } catch (e) {}
+  }
+  if (st.count >= this.regMaxPerMin) {
+    return false;
+  }
+  st.count += 1;
+  this.secretStore.set('AUTH_REG_RATE', JSON.stringify(st));
+  return true;
+};
+
 AuthService.prototype.registerSelfUser = function (payload) {
   var self = this;
+  var p = payload || {};
   var wsIdentity = this.workspaceProvider.authenticate();
   var sessionEmail = wsIdentity ? wsIdentity.email : '';
-  var submittedEmail = String((payload && payload.email) || '').trim().toLowerCase();
+  var submittedEmail = String(p.email || '').trim().toLowerCase();
   var email = sessionEmail || submittedEmail;
-  var name = String((payload && payload.name) || '').trim();
+  var name = String(p.name || '').trim();
+
+  // SEC-005: Default-closed self-registration toggle
+  if (this.store.getSetting('ALLOW_SELF_REGISTRATION', 'FALSE') !== 'TRUE') {
+    this.credentialGuard._appendAuthAudit(
+      'REGISTER_REJECTED',
+      email || 'anonymous',
+      '自助註冊已關閉（ALLOW_SELF_REGISTRATION=FALSE）'
+    );
+    throw new _AppErrorAuth('ACCESS_DENIED', '系統目前未開放自助註冊，請聯絡系統管理者建立帳號。');
+  }
+
+  // SEC-005: Reject any attempt to self-assign ADMIN or non-USER role
+  if (p.role !== undefined && String(p.role || '').trim().toUpperCase() !== 'USER') {
+    this.credentialGuard._appendAuthAudit(
+      'REGISTER_REJECTED',
+      email || 'anonymous',
+      '自助註冊拒絕：禁止自行指定非 USER 角色'
+    );
+    throw new _AppErrorAuth('ACCESS_DENIED', '自助註冊禁止自行指定管理權限角色。');
+  }
 
   if (!email || !EMAIL_REGEX_.test(email)) {
     throw new _AppErrorAuth('INVALID_INPUT', '請輸入有效的 Email 帳號。');
@@ -634,10 +678,37 @@ AuthService.prototype.registerSelfUser = function (payload) {
     throw new _AppErrorAuth('INVALID_INPUT', '請輸入您的姓名（1～60 字）。');
   }
 
+  // SEC-005: Optional invite code hash verification (stored in PropertiesService)
+  var inviteHash = String(this.secretStore.get('SELF_REG_INVITE_HASH') || '').trim();
+  if (inviteHash) {
+    if (!this.credentialProvider.verifyAccessCodeHash(inviteHash, String(p.inviteCode || ''))) {
+      this.credentialGuard._appendAuthAudit(
+        'REGISTER_REJECTED',
+        email,
+        '自助註冊拒絕：邀請碼無效或缺少邀請碼'
+      );
+      throw new _AppErrorAuth('ACCESS_DENIED', '自助註冊邀請碼錯誤或未提供。');
+    }
+  }
+
   return this.store.withLock(function () {
+    if (!self._checkSelfRegRateLimit()) {
+      self.credentialGuard._appendAuthAudit(
+        'REGISTER_REJECTED',
+        email,
+        '自助註冊拒絕：超過每分鐘頻率上限'
+      );
+      throw new _AppErrorAuth('LOCK_TIMEOUT', '自助註冊請求過於頻繁，請於 1 分鐘後重試。');
+    }
+
     var existing = self._findUniqueUserByEmail(email);
     if (existing) {
       if (String(existing.Status || '').toUpperCase() !== 'ACTIVE') {
+        self.credentialGuard._appendAuthAudit(
+          'REGISTER_REJECTED',
+          email,
+          '自助註冊拒絕：帳號已停用，禁止重新啟用'
+        );
         throw new _AppErrorAuth('ACCESS_DENIED', '此帳號已被管理者停用，無法重新啟用。');
       }
       var existingRole = String(existing.Role || 'USER').toUpperCase();
@@ -651,7 +722,7 @@ AuthService.prototype.registerSelfUser = function (payload) {
       };
     }
 
-    var now = _formatIsoAuth();
+    var now = _formatIsoAuth(new Date(self.clockFn()));
     self.store.appendRecord('Users', {
       Email: email,
       Name: name,
@@ -662,6 +733,7 @@ AuthService.prototype.registerSelfUser = function (payload) {
       Created_At: now,
       Updated_At: now,
     });
+    self.credentialGuard._appendAuthAudit('REGISTER_SUCCESS', email, '完成自助註冊（Role=USER）');
     return {
       email: email,
       name: name,
