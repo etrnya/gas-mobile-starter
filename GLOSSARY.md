@@ -58,7 +58,8 @@
 | `INVALID_INPUT` | 必填欄位缺漏、格式不符或字數超限 |
 | `RECORD_NOT_FOUND` | 查無指定 `Record_ID` |
 | `DUPLICATE_REQUEST` | 偵測到相同 `Request_ID`（冪等防護） |
-| `LOCK_TIMEOUT` | `LockService` 取得互斥鎖逾時 |
+| 鎖定逾時 | `LOCK_TIMEOUT` | `LockService` 取得互斥鎖逾時 |
+| 租約過期 | `STALE_LEASE` | 交易租約已過期或 `Fencing_Token` 不符，舊執行者禁止推進狀態 |
 | `INVALID_MEDIA` | 上傳檔案非允許之圖片 MIME 或超過大小上限 |
 | `MEDIA_NOT_FOUND` | 查無指定 Google Drive 照片或無存取權限 |
 | `WRITE_FAILED` | 工作表／Drive 寫入或寄信失敗 |

@@ -6,6 +6,7 @@ class MockSheetStore {
     this.tables = {
       Records: [],
       AuditLogs: [],
+      TransactionLogs: [],
       Users: [],
       Settings: STARTER_CONFIG.DEFAULT_SETTINGS.map(([Key, Value, Description]) => ({
         Key,
@@ -14,6 +15,17 @@ class MockSheetStore {
       })),
     };
     this.forceLockTimeout = false;
+    this.failAppendCounts = {};
+    this.failUpsertCounts = {};
+    this.onUpsertHook = null;
+  }
+
+  failNextAppend(sheetName, count = 1) {
+    this.failAppendCounts[sheetName] = (this.failAppendCounts[sheetName] || 0) + count;
+  }
+
+  failNextUpsert(sheetName, count = 1) {
+    this.failUpsertCounts[sheetName] = (this.failUpsertCounts[sheetName] || 0) + count;
   }
 
   getAllRecords(sheetName) {
@@ -27,10 +39,24 @@ class MockSheetStore {
     if (!this.tables[sheetName]) {
       throw new AppError('WRITE_FAILED', 'Unknown sheet: ' + sheetName);
     }
+    if (this.failAppendCounts[sheetName] > 0) {
+      this.failAppendCounts[sheetName]--;
+      throw new AppError('WRITE_FAILED', 'Injected appendRecord failure on ' + sheetName);
+    }
     this.tables[sheetName].push({ ...record });
   }
 
   upsertByKey(sheetName, keyColumn, record) {
+    if (!this.tables[sheetName]) {
+      throw new AppError('WRITE_FAILED', 'Unknown sheet: ' + sheetName);
+    }
+    if (this.failUpsertCounts[sheetName] > 0) {
+      this.failUpsertCounts[sheetName]--;
+      throw new AppError('WRITE_FAILED', 'Injected upsertByKey failure on ' + sheetName);
+    }
+    if (this.onUpsertHook) {
+      this.onUpsertHook(sheetName, record);
+    }
     const rows = this.tables[sheetName];
     const keyVal = String(record[keyColumn]);
     const idx = rows.findIndex((r) => String(r[keyColumn]) === keyVal);

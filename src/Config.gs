@@ -5,15 +5,18 @@
 
 var STARTER_CONFIG = {
   SYSTEM_NAME: 'gas-mobile-starter',
-  SYSTEM_VERSION: '1.0.0',
+  SYSTEM_VERSION: '1.1.0',
+  SCHEMA_VERSION: '2.0.0',
   TIMEZONE: 'Asia/Taipei',
   LOCK_TIMEOUT_MS: 30000,
+  LEASE_TTL_MS: 90000,
   MAX_MEDIA_BYTES: 3 * 1024 * 1024, // 3 MB
   ALLOWED_MEDIA_MIMES: ['image/jpeg', 'image/png', 'image/webp'],
   DEFAULT_MEDIA_FOLDER_NAME: 'GAS_Mobile_Starter_Media',
   SHEETS: {
     RECORDS: 'Records',
     AUDIT_LOGS: 'AuditLogs',
+    TRANSACTION_LOGS: 'TransactionLogs',
     USERS: 'Users',
     SETTINGS: 'Settings',
   },
@@ -35,13 +38,34 @@ var STARTER_CONFIG = {
     ],
     AuditLogs: [
       'Audit_ID',
+      'Audit_Event_ID',
       'Timestamp',
       'Action',
       'Target_ID',
       'Operator_Email',
       'Operator_Name',
       'Summary',
+      'Before_Summary',
+      'After_Summary',
+      'Result',
+      'Error_Code',
       'Request_ID',
+    ],
+    TransactionLogs: [
+      'Request_ID',
+      'Action',
+      'Payload_Hash',
+      'Transaction_Status',
+      'Audit_Status',
+      'Lease_Owner',
+      'Lease_Expires_At',
+      'Fencing_Token',
+      'Target_ID',
+      'Photo_File_ID',
+      'Retry_Count',
+      'Last_Error',
+      'Result_JSON',
+      'Updated_At',
     ],
     Users: [
       'Email',
@@ -59,7 +83,10 @@ var STARTER_CONFIG = {
     ['SYSTEM_NAME', 'gas-mobile-starter', '系統名稱'],
     ['ORG_NAME', '', '機關或團隊名稱（選填，顯示於首頁橫幅上方）'],
     ['SITE_TITLE', '行動輕量管理系統', '首頁主標題'],
-    ['SYSTEM_VERSION', '1.0.0', '版本號'],
+    ['SYSTEM_VERSION', '1.1.0', '版本號'],
+    ['SCHEMA_VERSION', '2.0.0', '資料庫 Schema 版本號'],
+    ['APPLIED_MIGRATIONS', '[]', '已套用之 Migration 清單 (JSON)'],
+    ['MIGRATION_HISTORY', '[]', 'Migration 執行歷史紀錄 (JSON)'],
     ['TIMEZONE', 'Asia/Taipei', '系統時區'],
     ['MAINTENANCE_MODE', 'FALSE', '維護模式 (TRUE/FALSE)'],
     ['ALLOW_SELF_REGISTRATION', 'FALSE', '是否開放自助註冊 (TRUE/FALSE，預設 FALSE 關閉)'],
@@ -76,6 +103,7 @@ var STARTER_CONFIG = {
     RECORD_NOT_FOUND: 'RECORD_NOT_FOUND',
     DUPLICATE_REQUEST: 'DUPLICATE_REQUEST',
     LOCK_TIMEOUT: 'LOCK_TIMEOUT',
+    STALE_LEASE: 'STALE_LEASE',
     INVALID_MEDIA: 'INVALID_MEDIA',
     MEDIA_NOT_FOUND: 'MEDIA_NOT_FOUND',
     WRITE_FAILED: 'WRITE_FAILED',
@@ -246,6 +274,59 @@ function applySheetDropdowns_() {
   return { success: true, applied: applied };
 }
 
+/**
+ * Versioned idempotent Schema Migration Registry (REL-004).
+ * Dual-compatible with both GAS SpreadsheetApp and Node.js MockSheetStore tests.
+ */
+var SCHEMA_MIGRATIONS_ = [
+  { id: '001_v1_0_0_baseline', targetVersion: '1.0.0', description: 'Baseline 4 sheets (b11bc2f)' },
+  {
+    id: '002_v2_0_0_auth_and_reliability',
+    targetVersion: '2.0.0',
+    description: 'Add Users.Access_Code_Hash/Token_Version, AuditLogs detail columns, and TransactionLogs sheet',
+  },
+];
+
+function runSchemaMigrationsOnStore_(store, clockFn) {
+  var nowFn = clockFn || function () { return new Date().toISOString(); };
+  var appliedRaw = store.getSetting('APPLIED_MIGRATIONS', '[]');
+  var historyRaw = store.getSetting('MIGRATION_HISTORY', '[]');
+  var applied = [];
+  var history = [];
+  try { applied = JSON.parse(appliedRaw); } catch (e) { applied = []; }
+  try { history = JSON.parse(historyRaw); } catch (e) { history = []; }
+  if (!Array.isArray(applied)) applied = [];
+  if (!Array.isArray(history)) history = [];
+
+  var newlyApplied = [];
+  for (var i = 0; i < SCHEMA_MIGRATIONS_.length; i++) {
+    var m = SCHEMA_MIGRATIONS_[i];
+    if (applied.indexOf(m.id) !== -1) continue;
+    applied.push(m.id);
+    newlyApplied.push(m.id);
+    history.push({
+      id: m.id,
+      targetVersion: m.targetVersion,
+      status: 'SUCCESS',
+      appliedAt: nowFn(),
+    });
+  }
+
+  store.setSetting('SCHEMA_VERSION', STARTER_CONFIG.SCHEMA_VERSION, '資料庫 Schema 版本號');
+  store.setSetting('APPLIED_MIGRATIONS', JSON.stringify(applied), '已套用之 Migration 清單 (JSON)');
+  store.setSetting('MIGRATION_HISTORY', JSON.stringify(history), 'Migration 執行歷史紀錄 (JSON)');
+  return {
+    schemaVersion: STARTER_CONFIG.SCHEMA_VERSION,
+    appliedMigrations: applied,
+    newlyApplied: newlyApplied,
+    historyCount: history.length,
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { STARTER_CONFIG: STARTER_CONFIG };
+  module.exports = {
+    STARTER_CONFIG: STARTER_CONFIG,
+    SCHEMA_MIGRATIONS_: SCHEMA_MIGRATIONS_,
+    runSchemaMigrationsOnStore_: runSchemaMigrationsOnStore_,
+  };
 }

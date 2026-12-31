@@ -203,3 +203,8 @@ function unlockAccount_(email) {
   var c = _ctx_();
   return c.auth.unlockAccount(email, 'script-editor');
 }
+
+function reconcileOrphanMedia_(options) {
+  var c = _ctx_();
+  return c.records.reconcileOrphanMedia(options || { dryRun: true, minAgeHours: 24 });
+}

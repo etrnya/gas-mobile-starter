@@ -592,7 +592,12 @@
     var status = document.getElementById('adminNextStatus').value;
     var note = document.getElementById('adminStatusNote').value.trim();
     if (!recordId) return showToast('請選擇一筆紀錄', true);
-    callApi('updateRecordStatus', { recordId: recordId, status: status, note: note })
+    callApi('updateRecordStatus', {
+      recordId: recordId,
+      status: status,
+      note: note,
+      requestId: genUuid()
+    })
       .then(function () {
         document.getElementById('adminStatusNote').value = '';
         showToast('狀態已更新為 ' + status);
