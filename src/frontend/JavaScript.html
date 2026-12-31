@@ -269,16 +269,16 @@
 
         if (r.photoFileId) {
           photoBox.classList.remove('hidden');
-          if (state.photoCache[r.photoFileId]) {
+          if (state.photoCache[r.recordId]) {
             var cachedImg = document.createElement('img');
             cachedImg.alt = r.title;
-            cachedImg.src = state.photoCache[r.photoFileId];
+            cachedImg.src = state.photoCache[r.recordId];
             photoBox.appendChild(cachedImg);
           } else {
             photoBox.appendChild(el('div', 'form-hint', '正在安全載入 Google Drive 照片...'));
-            callApi('getMediaDataUrl', { fileId: r.photoFileId })
+            callApi('getMediaDataUrl', { recordId: r.recordId })
               .then(function (media) {
-                state.photoCache[r.photoFileId] = media.dataUrl;
+                state.photoCache[r.recordId] = media.dataUrl;
                 clearEl(photoBox);
                 var img = document.createElement('img');
                 img.alt = r.title;

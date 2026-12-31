@@ -42,7 +42,41 @@ RecordService.prototype._mapRow = function (r) {
   };
 };
 
-RecordService.prototype.listRecords = function (query) {
+RecordService.prototype.canReadRecord = function (user, record) {
+  // Strict Deny-by-default record read authorization (SEC-002, v1.3.5)
+  if (!user || typeof user !== 'object' || !record || typeof record !== 'object') {
+    return false;
+  }
+  var userStatus = String(user.status || '').trim().toUpperCase();
+  var userRole = String(user.role || '').trim().toUpperCase();
+  var userEmail = String(user.email || '').trim().toLowerCase();
+  if (userStatus !== 'ACTIVE' || !userEmail) {
+    return false;
+  }
+  if (userRole !== 'USER' && userRole !== 'ADMIN') {
+    return false;
+  }
+
+  var recStatus = String(record.Status !== undefined ? record.Status : record.status || '')
+    .trim()
+    .toUpperCase();
+  if (recStatus === 'ACTIVE' || recStatus === 'ALERT') {
+    return true;
+  }
+  if (recStatus === 'ARCHIVED') {
+    if (userRole === 'ADMIN') return true;
+    var createdBy = String(
+      record.Created_By !== undefined ? record.Created_By : record.createdBy || ''
+    )
+      .trim()
+      .toLowerCase();
+    return Boolean(createdBy) && createdBy === userEmail;
+  }
+  // Any unknown or blank status is strictly denied
+  return false;
+};
+
+RecordService.prototype.listRecords = function (query, user) {
   var q = query || {};
   var keyword = String(q.keyword || '').trim().toLowerCase();
   var category = String(q.category || 'ALL').trim();
@@ -52,6 +86,7 @@ RecordService.prototype.listRecords = function (query) {
   var mapped = [];
   for (var i = rows.length - 1; i >= 0; i--) {
     var item = this._mapRow(rows[i]);
+    if (user && !this.canReadRecord(user, item)) continue;
     if (category && category !== 'ALL' && item.category !== category) continue;
     if (status && status !== 'ALL' && item.status !== status) continue;
     if (keyword) {
@@ -73,7 +108,7 @@ RecordService.prototype.listRecords = function (query) {
   };
 };
 
-RecordService.prototype.getRecordDetail = function (recordId) {
+RecordService.prototype.getRecordDetail = function (recordId, user) {
   var id = String(recordId || '').trim();
   if (!id) {
     throw new _AppErrorRec('INVALID_INPUT', '請提供紀錄編號。');
@@ -86,8 +121,8 @@ RecordService.prototype.getRecordDetail = function (recordId) {
       break;
     }
   }
-  if (!found) {
-    throw new _AppErrorRec('RECORD_NOT_FOUND', '找不到指定紀錄：' + id);
+  if (!found || (user && !this.canReadRecord(user, found))) {
+    throw new _AppErrorRec('ACCESS_DENIED', '無權限存取此紀錄或紀錄不存在。');
   }
 
   var logs = this.store.getAllRecords('AuditLogs');
@@ -109,6 +144,36 @@ RecordService.prototype.getRecordDetail = function (recordId) {
     record: found,
     auditLogs: related,
   };
+};
+
+/**
+ * Record-bound media fetch (SEC-002):
+ * Accepts ONLY recordId (never client-supplied fileId), verifies canReadRecord(),
+ * looks up Records.Photo_File_ID, and delegates to mediaStore with folder ownership check.
+ */
+RecordService.prototype.getRecordPhotoDataUrl = function (recordId, user) {
+  var id = String(recordId || '').trim();
+  if (!id) {
+    throw new _AppErrorRec('INVALID_INPUT', '請提供紀錄編號。');
+  }
+  if (!this.mediaStore) {
+    throw new _AppErrorRec('WRITE_FAILED', '系統未掛載 Drive 媒體儲存模組。');
+  }
+  var rows = this.store.getAllRecords('Records');
+  var found = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].Record_ID) === id) {
+      found = this._mapRow(rows[i]);
+      break;
+    }
+  }
+  if (!found || !this.canReadRecord(user, found)) {
+    throw new _AppErrorRec('ACCESS_DENIED', '無權限讀取此照片或紀錄不存在。');
+  }
+  if (!found.photoFileId) {
+    throw new _AppErrorRec('MEDIA_NOT_FOUND', '此紀錄未附帶照片。');
+  }
+  return this.mediaStore.getImageDataUrl(found.photoFileId);
 };
 
 RecordService.prototype.createRecord = function (payload, user) {

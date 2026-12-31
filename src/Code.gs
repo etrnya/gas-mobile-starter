@@ -85,8 +85,8 @@ function listRecords(query) {
   try {
     var c = _ctx_();
     var q = query || {};
-    c.auth.requireUser('USER', { sessionToken: q._sessionToken });
-    return okResponse(c.records.listRecords(q));
+    var user = c.auth.requireUser('USER', { sessionToken: q._sessionToken });
+    return okResponse(c.records.listRecords(q, user));
   } catch (e) {
     return handleApiError(e);
   }
@@ -96,8 +96,8 @@ function getRecordDetail(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    c.auth.requireUser('USER', { sessionToken: p._sessionToken });
-    return okResponse(c.records.getRecordDetail(p.recordId));
+    var user = c.auth.requireUser('USER', { sessionToken: p._sessionToken });
+    return okResponse(c.records.getRecordDetail(p.recordId, user));
   } catch (e) {
     return handleApiError(e);
   }
@@ -118,8 +118,9 @@ function getMediaDataUrl(payload) {
   try {
     var c = _ctx_();
     var p = payload || {};
-    c.auth.requireUser('USER', { sessionToken: p._sessionToken });
-    return okResponse(c.media.getImageDataUrl(p.fileId));
+    var user = c.auth.requireUser('USER', { sessionToken: p._sessionToken });
+    // SEC-002: Strictly accept recordId only (ignore any client-supplied fileId)
+    return okResponse(c.records.getRecordPhotoDataUrl(p.recordId, user));
   } catch (e) {
     return handleApiError(e);
   }

@@ -110,15 +110,32 @@ DriveMediaStore.prototype.saveBase64Image = function (payload) {
   };
 };
 
+DriveMediaStore.prototype._isFileInMediaFolder = function (file, expectedFolderId) {
+  if (!expectedFolderId || !file || !file.getParents) return false;
+  var parents = file.getParents();
+  while (parents.hasNext()) {
+    if (String(parents.next().getId()) === String(expectedFolderId)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 DriveMediaStore.prototype.getImageDataUrl = function (fileId) {
   var id = String(fileId || '').trim();
-  if (!SAFE_FILE_ID_REGEX_.test(id)) {
-    throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無效的照片檔案識別碼。');
+  var expectedFolderId = String(this.store.getSetting('MEDIA_FOLDER_ID', '') || '').trim();
+  // Fail-closed: require configured MEDIA_FOLDER_ID & valid fileId format
+  if (!expectedFolderId || !SAFE_FILE_ID_REGEX_.test(id)) {
+    throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無法讀取指定照片。');
   }
   try {
     var file = DriveApp.getFileById(id);
     if (file.isTrashed && file.isTrashed()) {
-      throw new _AppErrorMedia('MEDIA_NOT_FOUND', '照片檔案已被移除。');
+      throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無法讀取指定照片。');
+    }
+    // SEC-002: Enforce parent folder ownership to prevent arbitrary Drive IDOR
+    if (!this._isFileInMediaFolder(file, expectedFolderId)) {
+      throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無法讀取指定照片。');
     }
     var blob = file.getBlob();
     var mime = blob.getContentType() || 'image/jpeg';
@@ -131,7 +148,7 @@ DriveMediaStore.prototype.getImageDataUrl = function (fileId) {
     };
   } catch (e) {
     if (e && e.name === 'AppError') throw e;
-    throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無法讀取指定照片，請確認 Google Drive 檔案權限。');
+    throw new _AppErrorMedia('MEDIA_NOT_FOUND', '無法讀取指定照片。');
   }
 };
 
