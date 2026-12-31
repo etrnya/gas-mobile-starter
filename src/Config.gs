@@ -83,9 +83,10 @@ function getStarterSpreadsheet_() {
 }
 
 /**
+ * Private initializer (underscore suffix blocks google.script.run).
  * Run once in GAS Editor to initialize all 4 sheets, default settings, and dropdown validations.
  */
-function setupStarterDatabase() {
+function setupStarterDatabase_() {
   var ss = getStarterSpreadsheet_();
   var sheetNames = Object.keys(STARTER_CONFIG.HEADERS);
   for (var i = 0; i < sheetNames.length; i++) {
@@ -115,15 +116,16 @@ function setupStarterDatabase() {
     }
   }
 
-  migrateStarterSchema();
-  applySheetDropdowns();
+  migrateStarterSchema_();
+  applySheetDropdowns_();
   return { success: true, sheets: sheetNames };
 }
 
 /**
+ * Private migration helper (underscore suffix blocks google.script.run).
  * Safely appends any missing columns or default Settings keys without altering existing data.
  */
-function migrateStarterSchema() {
+function migrateStarterSchema_() {
   var ss = getStarterSpreadsheet_();
   var sheetNames = Object.keys(STARTER_CONFIG.HEADERS);
   var added = [];
@@ -166,9 +168,10 @@ function migrateStarterSchema() {
 }
 
 /**
+ * Private validation helper (underscore suffix blocks google.script.run).
  * Applies Google Sheets Data Validation dropdowns to all enum columns.
  */
-function applySheetDropdowns() {
+function applySheetDropdowns_() {
   var ss = getStarterSpreadsheet_();
   var columnRules = [
     { sheet: STARTER_CONFIG.SHEETS.USERS, header: 'Role', values: ['USER', 'ADMIN'] },

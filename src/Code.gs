@@ -9,7 +9,7 @@ function doGet() {
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
 }
 
-function include(filename) {
+function include_(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
 }
 
@@ -151,29 +151,29 @@ function runAlertCheckNow(payload) {
   }
 }
 
-// --- Time-driven Trigger Functions (run in GAS Editor) ---
+// --- Private Time-driven Trigger Functions (underscore suffix blocks google.script.run) ---
 
-function scheduledDailyAlertCheck() {
+function scheduledDailyAlertCheck_() {
   var c = _ctx_();
   return c.alerts.runDailyAlertCheck({ dryRun: false });
 }
 
-function installDailyAlertTrigger(hour) {
-  removeDailyAlertTrigger();
+function installDailyAlertTrigger_(hour) {
+  removeDailyAlertTrigger_();
   var targetHour = typeof hour === 'number' && hour >= 0 && hour <= 23 ? hour : 8;
-  ScriptApp.newTrigger('scheduledDailyAlertCheck')
+  ScriptApp.newTrigger('scheduledDailyAlertCheck_')
     .timeBased()
     .everyDays(1)
     .atHour(targetHour)
     .create();
-  return { success: true, handler: 'scheduledDailyAlertCheck', hour: targetHour };
+  return { success: true, handler: 'scheduledDailyAlertCheck_', hour: targetHour };
 }
 
-function removeDailyAlertTrigger() {
+function removeDailyAlertTrigger_() {
   var triggers = ScriptApp.getProjectTriggers();
   var removed = 0;
   for (var i = 0; i < triggers.length; i++) {
-    if (triggers[i].getHandlerFunction() === 'scheduledDailyAlertCheck') {
+    if (triggers[i].getHandlerFunction() === 'scheduledDailyAlertCheck_') {
       ScriptApp.deleteTrigger(triggers[i]);
       removed++;
     }

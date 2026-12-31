@@ -15,9 +15,9 @@ npm test
    npx @google/clasp login
    npx @google/clasp push
    ```
-4. 回到 Apps Script 編輯器，執行一次 `setupStarterDatabase()` 自動建立 4 張工作表（`Records`、`AuditLogs`、`Users`、`Settings`）與下拉式選單。
+4. 回到 Apps Script 編輯器，執行一次 `setupStarterDatabase_()` 自動建立 4 張工作表（`Records`、`AuditLogs`、`Users`、`Settings`）與下拉式選單。
 5. 於 `Settings` 工作表填寫 `ORG_NAME`、`SITE_TITLE`、`ADMIN_PIN`（管理者驗證碼）與 `ALERT_RECIPIENTS`（告警收件人 Email，多筆以逗號分隔）。
-6. 如需每日自動寄送到期告警信，於編輯器執行一次 `installDailyAlertTrigger()`（預設每日上午 8 點）。
+6. 如需每日自動寄送到期告警信，於編輯器執行一次 `installDailyAlertTrigger_()`（預設每日上午 8 點）。
 7. 點選「部署 ➔ 新增部署作業 ➔ 網頁應用程式」（執行身分：`我`、誰可以存取：`所有人`）。未來更新程式碼時，請使用 `clasp deploy -i <部署ID>` 原地升級，即可永久保留同一個網址與 QR Code！
 
 ## 3. 如何 30 分鐘基於此骨架派生新專案？

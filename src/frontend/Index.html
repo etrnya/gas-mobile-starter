@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
   <title>gas-mobile-starter</title>
-  <?!= include('frontend/CSS'); ?>
+  <?!= include_('frontend/CSS'); ?>
 </head>
 <body>
   <header class="topbar">
@@ -24,7 +24,7 @@
   <div id="globalBanner" class="banner hidden" role="alert"></div>
 
   <main class="container">
-    <?!= include('frontend/Components'); ?>
+    <?!= include_('frontend/Components'); ?>
     <footer class="app-footer">
       <div>© 2026 etrnya · gas-mobile-starter · Apache-2.0 License</div>
       <div>Google Apps Script + Google Sheets + Google Drive Mobile Starter</div>
@@ -106,6 +106,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <?!= include('frontend/JavaScript'); ?>
+  <?!= include_('frontend/JavaScript'); ?>
 </body>
 </html>
