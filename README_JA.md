@@ -2,71 +2,44 @@
 
 🌐 **言語切替 / Languages**: [繁體中文](README.md) | [English](README_EN.md) | **日本語** | [简体中文](README_ZH-CN.md)
 
-> **サーバー費用 \$0・スリープなし・スマホQRコード即利用・ローカルオフラインテスト対応の Google Apps Script + Google Sheets + Google Drive 汎用スターターキット。**
+> **サーバー費用 \$0・スリープなし・スマホQRコード即利用・セキュリティ強化＆信頼性検証済み（25 / 25 Node.js テスト PASS）の Google Apps Script + Google Sheets + Google Drive 汎用スターターキット。**
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-Node.js_Zero--Dependency-brightgreen.svg)](#ローカルオフラインテスト)
+[![Tests](https://img.shields.io/badge/Node.js_Tests-25%2F25_PASS-brightgreen.svg)](#ローカルオフラインテスト)
 [![Reference App](https://img.shields.io/badge/Reference_App-LabStock--WMS-0f766e.svg)](https://github.com/etrnya/LabStock-WMS)
 
 ---
 
 ## 🌱 開発の背景 (Why This Project?)
 
-本プロジェクトは、実運用中の倉庫管理システム **[LabStock-WMS](https://github.com/etrnya/LabStock-WMS)**（実験室・施設向け消耗品QRコード管理システム）の開発・運用経験からコア骨格を抽出したオープンソーステンプレートです。
+本プロジェクトは実運用中の倉庫管理システム **[LabStock-WMS](https://github.com/etrnya/LabStock-WMS)** からコア骨格を抽出し、**Google Drive 写真アップロード＆安全プレビュー**（[smileham/Google-Apps-Script-Expenses](https://github.com/smileham/Google-Apps-Script-Expenses) より着想）と **日次メールアラート（Trigger + MailApp）** を統合したオープンソース基盤です。
 
-現場への導入を通じて、「**Google Sheets（DB）＋ Google Apps Script（サーバーレス）＋ ビルド不要のモバイルSPA**」という構成の圧倒的な実用性を実感しました：
-* **インフラ費用 \$0・常時稼働**：VPSの保守も不要で、無料枠クラウドDBのように一定期間の非稼働で自動休止（Pause）して現場が開けなくなるトラブルも起きません。
-* **アプリインストール不要**：壁のQRコードをスマホで読み取るだけで即座に入力でき、管理者は使い慣れた Google Sheets でそのまま集計・出力できます。
-
-一方で、GitHub上の多くのGASサンプルは単一ファイルに処理が集中しており、排他制御（`LockService`）、二重送信防止（冪等性）、個人 `@gmail.com` 環境での権限保護、XSS対策、自動テスト、`google.script.run` が `Date` 型で静かに `null` を返す罠への対策が不足しています。
-
-そこで **[LabStock-WMS](https://github.com/etrnya/LabStock-WMS)** の堅牢なDDD設計をベースに、現場ニーズの高い **Google Drive へのスマホ写真アップロード＆安全プレビュー**（[smileham/Google-Apps-Script-Expenses](https://github.com/smileham/Google-Apps-Script-Expenses) より着想）と **日次スケジュールメール通知（Trigger + MailApp）** を標準組み込みし、**30分で新しい現場アプリを派生開発できる基盤** として公開しました。
+複数回のセキュリティ・信頼性エンジニアリングレビューを経て、`v1.1.0` では GAS プロジェクト特有の脆弱性やデータ不整合リスクを体系的に封じ込めました。
 
 ---
 
-## 🧱 5つの標準組み込みモジュール
+## 🛡️ `v1.1.0` セキュリティ＆信頼性強化（Phase 1 & Phase 2 完了）
 
-1. **Google Sheets DDD ストレージ＆防御層 ([SheetStore.gs](src/repositories/SheetStore.gs) / [Response.gs](src/utils/Response.gs))**
-   - `LockService` 排他ロック、UUID `Request_ID` による冪等性保証、追記専用の `AuditLogs` 監査ログ。
-   - **二層 `Date` サニタイズ**：Sheets の `Date` オブジェクトを自動でISO文字列へ変換し、`google.script.run` の `null` 返却バグを防止。
-   - ワンクリック初期化 `setupStarterDatabase()`、安全なカラム追加 `migrateStarterSchema()`、プルダウン自動設定 `applySheetDropdowns()`。
-2. **個人 `@gmail.com` 対応の二要素管理者認証 ([AuthService.gs](src/auth/AuthService.gs))**
-   - 一般ユーザー (`USER`) は初回セルフ登録（`localStorage` 保存、無効化アカウントの再有効化不可）。
-   - 管理者 (`ADMIN`) はサーバー側セッション、または `Users.Role=ADMIN` ＋ `Settings.ADMIN_PIN` の二要素認証（`sessionStorage` でタブ終了時に自動ロック）。
-3. **Google Drive 写真アップロード＆安全表示 ([DriveMediaStore.gs](src/repositories/DriveMediaStore.gs))**
-   - ブラウザ側 `<canvas>` でスマホ写真を自動リサイズ圧縮（最大辺1200px JPEG）し、サーバー側でMIMEホワイトリストと容量上限（3MB）を検証してDriveへ保存。
-   - `getMediaDataUrl(fileId)` でData URLとして安全に返すため、Drive権限やサードパーティCookie制限による画像リンク切れを完全に回避。
-4. **日次期限・異常アラート通知 ([AlertService.gs](src/services/AlertService.gs) / [MailNotifier.gs](src/repositories/MailNotifier.gs))**
-   - 期限切れ・期限間近（`ALERT_DAYS_BEFORE` 日以内）・`ALERT` 異常項目を自動分類し、該当なしの場合は送信をスキップ。
-   - スマホ管理画面からのドライランプレビュー（`dryRun`）と、`installDailyAlertTrigger()` による日次トリガー登録に対応。
-5. **ビルド不要のモバイルSPA ＋ 依存ゼロのNode.jsテスト**
-   - 外部CDN不使用・`innerHTML` 完全禁止（DOM API によるXSS防御）。
-   - GAS固有APIと分離されており、ネット接続なしで `npm test` による回帰・セキュリティテストを実行可能。
+1. **GAS プライベート関数隔離 (`SEC-004`)**：初期化・マイグレーション・トリガー・解除関数をすべてアンダースコア末尾 `*_()` 化し、公開ホワイトリストを静的テストで固定。
+2. **二方式認証＋共通サーバー認可 (`SEC-001`)**：`_clientEmail` / `localStorage` 依存を撤廃。`WorkspaceAuthProvider` と `CredentialAuthProvider`（CSPRNG 高エントロピーアクセスコード ➔ 8時間有効 HMAC-SHA256 `SessionToken`、`sessionStorage` 保存）を実装し、Token Role と DB Role の不一致時は即時再認証を要求。
+3. **Drive IDOR 防御＆Deny-by-default 認可 (`SEC-002`)**：`getMediaDataUrl` は `{ recordId }` のみ受付、`canReadRecord()` 検証後に `MEDIA_FOLDER_ID` 所属を確認。
+4. **CSPRNG 資格情報・段階ロック・DoS 防御 (`SEC-003` & `SEC-005`)**：平文秘密鍵をシートから排除し `PropertiesService` へ隔離。5回連続失敗で段階ロック（5分➔15分➔60分➔手動解除、ロック中の再送で延長しない）、セルフ登録はデフォルト無効（`ALLOW_SELF_REGISTRATION=FALSE`）。
+5. **分割 `ScriptLock`・`Fencing_Token`・衝突ゼロ Canonical Serializer (`REL-001`..`REL-004`)**：Drive I/O をグローバルロック外で実行、終端状態保護、4条件リース検証、`Audit_Event_ID` 重複排除、型タグ付き UTF-8 SHA-256 `Payload_Hash`、バージョン管理マイグレーション、Fail-Closed 孤児ファイル照合 `reconcileOrphanMedia_()` を実装。
 
----
-
-## 🎯 派生開発のユースケース
-
-* **リファレンス実装**：[LabStock-WMS](https://github.com/etrnya/LabStock-WMS)（実験室・倉庫向けQR消耗品管理システム）
-* **実験室コンプライアンス**：標準品・試薬ロット有効期限管理（30日前メール通知）、機器予約・日常点検表
-* **設備保全（CMMS Lite）**：空調・配電盤・消防設備のQR巡回点検＆写真付き修理依頼チケット
-* **総務・資産管理**：備品・鍵・テスト機のQR貸出返却管理、領収書写真付き経費精算承認
+> ⚠️ **検証状態の明記**：現在 **25 / 25 ローカル Node.js テスト PASS**。本番運用前には独立した GAS Staging 環境での実機確認（`Session`、トリガー、`DriveApp`、実機カメラ送信）を行ってください。
 
 ---
 
 ## 🚀 クイックスタート
 
-### ローカルオフラインテスト
-Node.js v20+ があれば外部パッケージ不要で実行できます：
 ```bash
 npm test
 ```
 
-デプロイ手順と新規アプリ派生ガイドは [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) および [GLOSSARY.md](GLOSSARY.md) を参照してください。
+詳細なデプロイ手順と CSPRNG 資格情報発行手順は [DEVELOPMENT_GUIDE.md](DEVELOPMENT_GUIDE.md) および [GLOSSARY.md](GLOSSARY.md) を参照してください。
 
 ---
 
-## 📄 著作権とライセンス (Copyright & License)
+## 📄 著作権とライセンス
 
-* **Copyright © 2026 `etrnya`**
-* 本プロジェクトは **[Apache License 2.0](LICENSE)** の下で公開されています。詳細は [LICENSE](LICENSE) および [NOTICE](NOTICE) をご確認ください。
+* **Copyright © 2026 `etrnya`** — **[Apache License 2.0](LICENSE)**（詳細は [LICENSE](LICENSE)・[NOTICE](NOTICE)）
